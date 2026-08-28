@@ -121,7 +121,7 @@ Fixpoint query_expr_outputs
       query_grouping_sets_outputs grouping_sets
   | QExpr_Rank _ _ _ rank_attribute _ input =>
       query_expr_outputs input ++ rank_attribute :: nil
-  | QExpr_Window _ _ items input =>
+  | QExpr_Window _ _ _ items input =>
       query_expr_outputs input ++ map (@qwi_attribute T) items
   | QExpr_Filter _ input
   | QExpr_Distinct input
@@ -346,13 +346,27 @@ Definition query_window_attach_value
       then value
       else dot T row candidate).
 
-(** Evaluate one cumulative item against the exact current partition prefix.
+(** Select the current ROWS frame.  Positions are one-based; bounded frames
+    are clipped rather than borrowing extra rows from the opposite edge. *)
+Definition query_rows_frame_rows {A : Type}
+    (frame : query_rows_frame) (position : nat)
+    (prefix partition : list A) : list A :=
+  match frame with
+  | QueryRowsCumulative => prefix
+  | QueryRowsFullPartition => partition
+  | QueryRowsBounded preceding following =>
+      let start := Nat.pred position - preceding in
+      let stop := position + following in
+      firstn (stop - start) (skipn start partition)
+  end.
+
+(** Evaluate one item against the selected current ROWS frame.
     Aggregate errors are the ordinary SQL expression-level errors of the
     aggregate term.  ROW_NUMBER has SQL type BIGINT, so a position outside
     that concrete carrier is a numeric-value-out-of-range language error. *)
 Definition query_window_item_value_outcome
     (env : Env.env T) (position : nat)
-    (prefix partition : list tuple)
+    (frame_rows partition : list tuple)
     (item : query_window_item T) : option (sql_outcome value) :=
   match qwi_function item with
   | QueryWindowRowNumber embed =>
@@ -361,7 +375,7 @@ Definition query_window_item_value_outcome
       | Some value => Some (SqlSuccess value)
       end
   | QueryWindowAggregate term =>
-      let aggregate_env := env_g T env (@Group_By T nil) prefix in
+      let aggregate_env := env_g T env (@Group_By T nil) frame_rows in
       match @eval_aggterm_runtime_error T
               symbol_runtime_error aggregate_runtime_error
               aggregate_env term with
@@ -380,17 +394,17 @@ Definition query_window_item_value_outcome
 
 Fixpoint query_window_items_outcome
     (env : Env.env T) (position : nat)
-    (prefix partition : list tuple)
+    (frame_rows partition : list tuple)
     (items : list (query_window_item T)) (row : tuple) :
     option (sql_outcome tuple) :=
   match items with
   | nil => Some (SqlSuccess row)
   | item :: rest =>
-      match query_window_item_value_outcome env position prefix partition item with
+      match query_window_item_value_outcome env position frame_rows partition item with
       | None => None
       | Some (SqlError error) => Some (SqlError error)
       | Some (SqlSuccess value) =>
-          query_window_items_outcome env position prefix partition rest
+          query_window_items_outcome env position frame_rows partition rest
             (query_window_attach_value (qwi_attribute item) value row)
       end
   end.
@@ -408,7 +422,8 @@ Definition query_window_same_partition
     sufficient because the representative is sorted by partition keys before
     this function is called. *)
 Fixpoint query_window_rows_outcome
-    (env : Env.env T) (partition_keys : list (sort_key T))
+    (env : Env.env T) (frame : query_rows_frame)
+    (partition_keys : list (sort_key T))
     (items : list (query_window_item T))
     (previous : option tuple) (position : nat) (prefix rows : list tuple) :
     option (sql_outcome (list tuple)) :=
@@ -431,12 +446,14 @@ Fixpoint query_window_rows_outcome
       let current_partition :=
         filter (query_window_same_partition partition_keys row)
           (current_prefix ++ rest) in
-      match query_window_items_outcome env current_position current_prefix
+      let current_frame := query_rows_frame_rows
+        frame current_position current_prefix current_partition in
+      match query_window_items_outcome env current_position current_frame
               current_partition items row with
       | None => None
       | Some (SqlError error) => Some (SqlError error)
       | Some (SqlSuccess output_row) =>
-          match query_window_rows_outcome env partition_keys items
+          match query_window_rows_outcome env frame partition_keys items
                   (Some row) current_position current_prefix rest with
           | None => None
           | Some (SqlError error) => Some (SqlError error)
@@ -1142,32 +1159,32 @@ Inductive eval_query_expr_outcome
           (QExpr_Rank kind partition_keys order_keys rank_attribute rank_value input)
           (SqlSuccess output)
   | EQuery_WindowChildError :
-      forall partition_keys order_keys items input error,
+      forall frame partition_keys order_keys items input error,
         eval_query_expr_outcome env input (SqlError error) ->
         eval_query_expr_outcome env
-          (QExpr_Window partition_keys order_keys items input)
+          (QExpr_Window frame partition_keys order_keys items input)
           (SqlError error)
   | EQuery_WindowRowsError :
-      forall partition_keys order_keys items input input_rows ordered_rows error,
+      forall frame partition_keys order_keys items input input_rows ordered_rows error,
         eval_query_expr_outcome env input (SqlSuccess input_rows) ->
         order_by_rows (partition_keys ++ order_keys)
           (query_rank_bag_rows (query_rows_bag input_rows)) ordered_rows ->
-        query_window_rows_outcome env partition_keys items None 0 nil
+        query_window_rows_outcome env frame partition_keys items None 0 nil
           ordered_rows = Some (SqlError error) ->
         eval_query_expr_outcome env
-          (QExpr_Window partition_keys order_keys items input)
+          (QExpr_Window frame partition_keys order_keys items input)
           (SqlError error)
   | EQuery_WindowSuccess :
-      forall partition_keys order_keys items input input_rows ordered_rows
+      forall frame partition_keys order_keys items input input_rows ordered_rows
              window_rows output,
         eval_query_expr_outcome env input (SqlSuccess input_rows) ->
         order_by_rows (partition_keys ++ order_keys)
           (query_rank_bag_rows (query_rows_bag input_rows)) ordered_rows ->
-        query_window_rows_outcome env partition_keys items None 0 nil
+        query_window_rows_outcome env frame partition_keys items None 0 nil
           ordered_rows = Some (SqlSuccess window_rows) ->
         query_same_rows_as_bag output (query_rows_bag window_rows) ->
         eval_query_expr_outcome env
-          (QExpr_Window partition_keys order_keys items input)
+          (QExpr_Window frame partition_keys order_keys items input)
           (SqlSuccess output)
   | EQuery_DistinctChildError :
       forall input error,

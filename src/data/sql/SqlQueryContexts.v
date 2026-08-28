@@ -617,7 +617,7 @@ Inductive query_expr_context : Type :=
   | QCtx_Rank : query_rank_kind -> list (SqlOrder.sort_key T) ->
       list (SqlOrder.sort_key T) -> attribute T ->
       (nat -> option value) -> query_expr_context -> query_expr_context
-  | QCtx_Window : list (SqlOrder.sort_key T) ->
+  | QCtx_Window : query_rows_frame -> list (SqlOrder.sort_key T) ->
       list (SqlOrder.sort_key T) -> list (query_window_item T) ->
       query_expr_context -> query_expr_context
   | QCtx_Distinct : query_expr_context -> query_expr_context
@@ -638,7 +638,7 @@ Fixpoint query_expr_context_demand
   | QCtx_Project _ child | QCtx_RowMap _ _ child
   | QCtx_FilterInput _ child | QCtx_GroupInput _ _ _ child
   | QCtx_GroupingSets _ child | QCtx_Rank _ _ _ _ _ child
-  | QCtx_Window _ _ _ child | QCtx_Distinct child
+  | QCtx_Window _ _ _ _ child | QCtx_Distinct child
   | QCtx_OrderBy _ child | QCtx_Offset _ child | QCtx_Fetch _ child =>
       query_expr_context_demand child
   | QCtx_JoinPredicate _ child _ _ _ _ _ =>
@@ -740,8 +740,8 @@ Fixpoint plug_query_expr_context
   | QCtx_Rank kind partition_keys order_keys rank_attribute rank_value child =>
       QExpr_Rank kind partition_keys order_keys rank_attribute rank_value
         (plug_query_expr_context child replacement)
-  | QCtx_Window partition_keys order_keys items child =>
-      QExpr_Window partition_keys order_keys items
+  | QCtx_Window frame partition_keys order_keys items child =>
+      QExpr_Window frame partition_keys order_keys items
         (plug_query_expr_context child replacement)
   | QCtx_Distinct child =>
       QExpr_Distinct (plug_query_expr_context child replacement)
@@ -1437,13 +1437,13 @@ split.
 Qed.
 
 Lemma query_expr_window_global_typed_congr :
-  forall partition_keys order_keys items input input',
+  forall frame partition_keys order_keys items input input',
     query_expr_global_typed_outcome_equiv input input' ->
     query_expr_global_typed_outcome_equiv
-      (QExpr_Window partition_keys order_keys items input)
-      (QExpr_Window partition_keys order_keys items input').
+      (QExpr_Window frame partition_keys order_keys items input)
+      (QExpr_Window frame partition_keys order_keys items input').
 Proof.
-intros partition_keys order_keys items input input' [Houtputs Hinput].
+intros frame partition_keys order_keys items input input' [Houtputs Hinput].
 split.
 - cbn [query_expr_outputs]. now rewrite Houtputs.
 - intros env outcome; split; intro Heval; inversion Heval; subst.
@@ -5450,7 +5450,7 @@ Definition query_grouping_sets_rows_bag_outcomes
     relation.  The error branch states that same ordering choice and the raw
     [query_window_rows_outcome] failure explicitly. *)
 Definition query_window_rows_bag_outcomes
-    (env : Env.env T)
+    (env : Env.env T) (frame : query_rows_frame)
     (partition_keys order_keys : list (SqlOrder.sort_key T))
     (items : list (query_window_item T))
     (rows : list unary_sem_tuple) : sql_outcome unary_sem_bagT -> Prop :=
@@ -5459,13 +5459,13 @@ Definition query_window_rows_bag_outcomes
     | SqlSuccess output_bag =>
         @query_window_bag_relation T symbol_runtime_error
           aggregate_runtime_error value_is_null env
-          partition_keys order_keys items (rows_bag T rows) output_bag
+          frame partition_keys order_keys items (rows_bag T rows) output_bag
     | SqlError error =>
         exists ordered_rows,
           @order_by_rows T value_is_null (partition_keys ++ order_keys)
             (query_rank_bag_rows (rows_bag T rows)) ordered_rows /\
           @query_window_rows_outcome T symbol_runtime_error
-            aggregate_runtime_error value_is_null env partition_keys items
+            aggregate_runtime_error value_is_null env frame partition_keys items
             None 0 nil ordered_rows = Some (SqlError error)
     end.
 
@@ -5524,19 +5524,19 @@ intros schedule env predicate input error; split; intro Heval.
 Qed.
 
 Lemma eval_unary_window_error_iff :
-  forall schedule env partition_keys order_keys items input error,
+  forall schedule env frame partition_keys order_keys items input error,
     eval_unary_sem_query schedule env
-      (QExpr_Window partition_keys order_keys items input) (SqlError error) <->
+      (QExpr_Window frame partition_keys order_keys items input) (SqlError error) <->
     eval_unary_sem_query schedule env input (SqlError error) \/
     exists input_rows ordered_rows,
       eval_unary_sem_query schedule env input (SqlSuccess input_rows) /\
       @order_by_rows T value_is_null (partition_keys ++ order_keys)
         (query_rank_bag_rows (rows_bag T input_rows)) ordered_rows /\
       @query_window_rows_outcome T symbol_runtime_error
-        aggregate_runtime_error value_is_null env partition_keys items
+        aggregate_runtime_error value_is_null env frame partition_keys items
         None 0 nil ordered_rows = Some (SqlError error).
 Proof.
-intros schedule env partition_keys order_keys items input error;
+intros schedule env frame partition_keys order_keys items input error;
   split; intro Heval.
 - inversion Heval; subst; eauto 8.
 - destruct Heval as
@@ -5748,18 +5748,18 @@ intros schedule env grouping_sets input [observed_bag | error];
 Qed.
 
 Theorem query_window_scheduled_bag_outcomes_characterization :
-  forall schedule env partition_keys order_keys items input,
+  forall schedule env frame partition_keys order_keys items input,
     rel_equiv
       (@query_scheduled_bag_outcomes T relname basesort instance unknown
         symbol_runtime_error aggregate_runtime_error value_is_null schedule
-        env (QExpr_Window partition_keys order_keys items input))
+        env (QExpr_Window frame partition_keys order_keys items input))
       (@query_actual_rows_bag_outcome_bind T
         (eval_reset_query schedule env input)
         (@query_window_rows_bag_outcomes T symbol_runtime_error
           aggregate_runtime_error value_is_null env
-          partition_keys order_keys items)).
+          frame partition_keys order_keys items)).
 Proof.
-intros schedule env partition_keys order_keys items input
+intros schedule env frame partition_keys order_keys items input
   [observed_bag | error];
   unfold query_scheduled_bag_outcomes,
     query_actual_rows_bag_outcome_bind,
@@ -5775,7 +5775,7 @@ intros schedule env partition_keys order_keys items input
     pose proof
       (@SqlQueryFacts.query_window_bag_relation_extensional
         T symbol_runtime_error aggregate_runtime_error value_is_null env
-        partition_keys order_keys items
+        frame partition_keys order_keys items
         (rows_bag T input_rows) (rows_bag T input_rows)
         output_bag observed_bag
         (bag_eq_refl T _) Hbags) as Htransport.
@@ -6007,8 +6007,8 @@ Qed.
 
 Theorem query_window_scheduled_bag_outcomes_congr :
   forall left_schedule right_schedule env
-      left_partition left_order left_items
-      right_partition right_order right_items left right,
+      left_frame left_partition left_order left_items
+      right_frame right_partition right_order right_items left right,
     outcome_relation_equiv (@bag_eq T)
       (@query_scheduled_bag_outcomes T relname basesort instance unknown
         symbol_runtime_error aggregate_runtime_error value_is_null
@@ -6021,23 +6021,23 @@ Theorem query_window_scheduled_bag_outcomes_congr :
       (eval_congr_query right_schedule env right)
       (@query_window_rows_bag_outcomes T symbol_runtime_error
         aggregate_runtime_error value_is_null env
-        left_partition left_order left_items)
+        left_frame left_partition left_order left_items)
       (@query_window_rows_bag_outcomes T symbol_runtime_error
         aggregate_runtime_error value_is_null env
-        right_partition right_order right_items) ->
+        right_frame right_partition right_order right_items) ->
     outcome_relation_equiv (@bag_eq T)
       (@query_scheduled_bag_outcomes T relname basesort instance unknown
         symbol_runtime_error aggregate_runtime_error value_is_null
         left_schedule env
-        (QExpr_Window left_partition left_order left_items left))
+        (QExpr_Window left_frame left_partition left_order left_items left))
       (@query_scheduled_bag_outcomes T relname basesort instance unknown
         symbol_runtime_error aggregate_runtime_error value_is_null
         right_schedule env
-        (QExpr_Window right_partition right_order right_items right)).
+        (QExpr_Window right_frame right_partition right_order right_items right)).
 Proof.
 intros left_schedule right_schedule env
-  left_partition left_order left_items right_partition right_order right_items
-  left right Hchildren Hlocal.
+  left_frame left_partition left_order left_items
+  right_frame right_partition right_order right_items left right Hchildren Hlocal.
 eapply outcome_relation_equiv_rel_equiv_transport.
 - apply query_window_scheduled_bag_outcomes_characterization.
 - apply query_window_scheduled_bag_outcomes_characterization.
@@ -6447,8 +6447,8 @@ Qed.
 
 Theorem query_expr_window_possible_bag_schedule_transport :
   forall env
-      left_partition left_order left_items
-      right_partition right_order right_items left right,
+      left_frame left_partition left_order left_items
+      right_frame right_partition right_order right_items left right,
     @query_expr_possible_bag_schedule_transport T relname
       basesort instance unknown symbol_runtime_error aggregate_runtime_error
       value_is_null env left right ->
@@ -6466,18 +6466,18 @@ Theorem query_expr_window_possible_bag_schedule_transport :
         (eval_adapter_unary_query right_schedule env right)
         (@query_window_rows_bag_outcomes T symbol_runtime_error
           aggregate_runtime_error value_is_null env
-          left_partition left_order left_items)
+          left_frame left_partition left_order left_items)
         (@query_window_rows_bag_outcomes T symbol_runtime_error
           aggregate_runtime_error value_is_null env
-          right_partition right_order right_items)) ->
+          right_frame right_partition right_order right_items)) ->
     @query_expr_possible_bag_schedule_transport T relname
       basesort instance unknown symbol_runtime_error aggregate_runtime_error
       value_is_null env
-      (QExpr_Window left_partition left_order left_items left)
-      (QExpr_Window right_partition right_order right_items right).
+      (QExpr_Window left_frame left_partition left_order left_items left)
+      (QExpr_Window right_frame right_partition right_order right_items right).
 Proof.
-intros env left_partition left_order left_items
-  right_partition right_order right_items left right
+intros env left_frame left_partition left_order left_items
+  right_frame right_partition right_order right_items left right
   Hchildren Hitem_outputs Hlocal.
 pose proof (proj1 Hchildren) as Hchild_outputs.
 eapply query_expr_possible_bag_unary_wrapper_schedule_transport.
@@ -6491,8 +6491,8 @@ Qed.
 
 Corollary query_expr_window_possible_bag_outcome_equiv :
   forall env
-      left_partition left_order left_items
-      right_partition right_order right_items left right,
+      left_frame left_partition left_order left_items
+      right_frame right_partition right_order right_items left right,
     @query_expr_possible_bag_schedule_transport T relname
       basesort instance unknown symbol_runtime_error aggregate_runtime_error
       value_is_null env left right ->
@@ -6510,18 +6510,18 @@ Corollary query_expr_window_possible_bag_outcome_equiv :
         (eval_adapter_unary_query right_schedule env right)
         (@query_window_rows_bag_outcomes T symbol_runtime_error
           aggregate_runtime_error value_is_null env
-          left_partition left_order left_items)
+          left_frame left_partition left_order left_items)
         (@query_window_rows_bag_outcomes T symbol_runtime_error
           aggregate_runtime_error value_is_null env
-          right_partition right_order right_items)) ->
+          right_frame right_partition right_order right_items)) ->
     @query_expr_possible_bag_outcome_equiv T relname
       basesort instance unknown symbol_runtime_error aggregate_runtime_error
       value_is_null env
-      (QExpr_Window left_partition left_order left_items left)
-      (QExpr_Window right_partition right_order right_items right).
+      (QExpr_Window left_frame left_partition left_order left_items left)
+      (QExpr_Window right_frame right_partition right_order right_items right).
 Proof.
-intros env left_partition left_order left_items
-  right_partition right_order right_items left right
+intros env left_frame left_partition left_order left_items
+  right_frame right_partition right_order right_items left right
   Hchildren Houtputs Hlocal.
 apply query_expr_possible_bag_schedule_transport_implies_possible_bag_outcome_equiv.
 eapply query_expr_window_possible_bag_schedule_transport; eassumption.

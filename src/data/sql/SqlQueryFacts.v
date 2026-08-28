@@ -1393,14 +1393,15 @@ Definition query_rank_bag_relation
     equality because a window without an enclosing ORDER BY does not expose
     its internal processing order. *)
 Definition query_window_bag_relation
-    (env : Env.env T) (partition_keys order_keys : list (sort_key T))
+    (env : Env.env T) (frame : query_rows_frame)
+    (partition_keys order_keys : list (sort_key T))
     (items : list (query_window_item T)) : unary_bag_relation T :=
   fun input_bag output_bag =>
     exists ordered_rows, exists window_rows,
       @order_by_rows T value_is_null (partition_keys ++ order_keys)
         (query_rank_bag_rows input_bag) ordered_rows /\
       query_window_rows_outcome symbol_runtime_error aggregate_runtime_error
-        value_is_null env partition_keys items None 0 nil ordered_rows =
+        value_is_null env frame partition_keys items None 0 nil ordered_rows =
         Some (SqlSuccess window_rows) /\
       bag_eq T (rows_bag T window_rows) output_bag.
 
@@ -1640,11 +1641,11 @@ exact (bag_eq_trans (bag_eq_sym Hfirst_bag) Hsecond_bag).
 Qed.
 
 Lemma query_window_bag_relation_extensional :
-  forall env partition_keys order_keys items,
+  forall env frame partition_keys order_keys items,
     unary_bag_relation_extensional
-      (query_window_bag_relation env partition_keys order_keys items).
+      (query_window_bag_relation env frame partition_keys order_keys items).
 Proof.
-intros env partition_keys order_keys items
+intros env frame partition_keys order_keys items
   input_left input_right output_left output_right Hinput Houtput.
 pose proof (query_rank_bag_rows_eq Hinput) as Hrows.
 unfold query_window_bag_relation.
@@ -2166,25 +2167,25 @@ split.
 Qed.
 
 Lemma eval_query_expr_window_success_iff :
-  forall env partition_keys order_keys items input output,
+  forall env frame partition_keys order_keys items input output,
     eval_query_expr env
-      (QExpr_Window partition_keys order_keys items input)
+      (QExpr_Window frame partition_keys order_keys items input)
       (SqlSuccess output) <->
     exists input_rows, exists output_bag,
       eval_query_expr env input (SqlSuccess input_rows) /\
-      query_window_bag_relation env partition_keys order_keys items
+      query_window_bag_relation env frame partition_keys order_keys items
         (rows_bag T input_rows) output_bag /\
       query_same_rows_as_bag output output_bag.
 Proof.
-intros env partition_keys order_keys items input output; split.
+intros env frame partition_keys order_keys items input output; split.
 - intro Heval; inversion Heval; subst.
   exists input_rows; exists (rows_bag T window_rows).
-  split; [exact H4 |].
+  split; [assumption |].
   split.
   + unfold query_window_bag_relation.
-    exists ordered_rows, window_rows; split; [exact H5 |].
-    split; [exact H6 | apply bag_eq_refl].
-  + exact H7.
+    exists ordered_rows, window_rows; split; [assumption |].
+    split; [assumption | apply bag_eq_refl].
+  + assumption.
 - intros [input_rows [output_bag [Hinput [Hwindow Houtput]]]].
   destruct Hwindow as
     [ordered_rows [window_rows [Horder [Hcompute Hbag]]]].
@@ -2364,15 +2365,15 @@ apply query_unary_relational_reset_possible_bags.
 Qed.
 
 Theorem query_window_success_bags :
-  forall env partition_keys order_keys items input,
+  forall env frame partition_keys order_keys items input,
     rel_equiv
       (query_success_bags env
-        (QExpr_Window partition_keys order_keys items input))
+        (QExpr_Window frame partition_keys order_keys items input))
       (lift_possible_bag_unary
-        (query_window_bag_relation env partition_keys order_keys items)
+        (query_window_bag_relation env frame partition_keys order_keys items)
         (query_success_bags env input)).
 Proof.
-intros env partition_keys order_keys items input.
+intros env frame partition_keys order_keys items input.
 apply query_unary_relational_reset_possible_bags.
 - apply eval_query_expr_window_success_iff.
 - apply query_window_bag_relation_extensional.
@@ -2455,25 +2456,25 @@ Qed.
     orderings and correlated item results depend only on the child bag, so
     bag-theory rewrites remain reusable below it. *)
 Theorem query_window_success_bags_congr :
-  forall env partition_keys order_keys items left right,
+  forall env frame partition_keys order_keys items left right,
     rel_equiv (query_success_bags env left)
               (query_success_bags env right) ->
     rel_equiv
       (query_success_bags env
-        (QExpr_Window partition_keys order_keys items left))
+        (QExpr_Window frame partition_keys order_keys items left))
       (query_success_bags env
-        (QExpr_Window partition_keys order_keys items right)).
+        (QExpr_Window frame partition_keys order_keys items right)).
 Proof.
-intros env partition_keys order_keys items left right Hinputs output_bag.
+intros env frame partition_keys order_keys items left right Hinputs output_bag.
 pose proof
-  (query_window_success_bags env partition_keys order_keys items
+  (query_window_success_bags env frame partition_keys order_keys items
     left output_bag) as Hleft.
 pose proof
-  (query_window_success_bags env partition_keys order_keys items
+  (query_window_success_bags env frame partition_keys order_keys items
     right output_bag) as Hright.
 pose proof
   (lift_possible_bag_unary_congr
-    (query_window_bag_relation env partition_keys order_keys items)
+    (query_window_bag_relation env frame partition_keys order_keys items)
     Hinputs output_bag) as Hlift.
 split; intro Hresult.
 - apply (proj2 Hright), (proj1 Hlift), (proj1 Hleft), Hresult.

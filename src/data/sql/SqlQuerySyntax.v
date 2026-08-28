@@ -83,6 +83,13 @@ Record query_window_item : Type := QueryWindowItem {
 (** Ranking modes with different peer-gap behavior. *)
 Inductive query_rank_kind : Type := QueryRank | QueryDenseRank.
 
+(** Supported SQL ROWS frames.  Bounded offsets are measured from the
+    current row and clipped at partition boundaries. *)
+Inductive query_rows_frame : Type :=
+  | QueryRowsCumulative
+  | QueryRowsFullPartition
+  | QueryRowsBounded : nat -> nat -> query_rows_frame.
+
 (**
   [query_expr] is the exact relational syntax shared by the ordered-observation
   semantics and generated Logos problems.  Every relational operator consumes
@@ -159,7 +166,7 @@ Inductive query_expr : Type :=
       the partition/order keys, so peers expose exactly the SQL-level
       nondeterminism without depending on a physical WindowAgg schedule. *)
   | QExpr_Window :
-      list (sort_key T) -> list (sort_key T) ->
+      query_rows_frame -> list (sort_key T) -> list (sort_key T) ->
       list query_window_item -> query_expr -> query_expr
   | QExpr_Distinct : query_expr -> query_expr
   | QExpr_OrderBy : list (sort_key T) -> query_expr -> query_expr
@@ -268,7 +275,7 @@ Fixpoint query_expr_contains_analysis_error
       query_expr_contains_analysis_error right_query
   | QExpr_RowMap _ _ input
   | QExpr_Rank _ _ _ _ _ input
-  | QExpr_Window _ _ _ input
+  | QExpr_Window _ _ _ _ input
   | QExpr_Distinct input
   | QExpr_OrderBy _ input
   | QExpr_Offset _ input
@@ -358,7 +365,7 @@ Fixpoint query_expr_boolean_sites
         select_list ++ query_expr_boolean_sites input
   | QExpr_RowMap _ _ input
   | QExpr_Rank _ _ _ _ _ input
-  | QExpr_Window _ _ _ input
+  | QExpr_Window _ _ _ _ input
   | QExpr_Distinct input
   | QExpr_OrderBy _ input
   | QExpr_Offset _ input
@@ -558,7 +565,7 @@ Fixpoint query_expr_table_references
         select_list ++ query_expr_table_references input
   | QExpr_RowMap _ _ input
   | QExpr_Rank _ _ _ _ _ input
-  | QExpr_Window _ _ _ input
+  | QExpr_Window _ _ _ _ input
   | QExpr_Distinct input
   | QExpr_OrderBy _ input
   | QExpr_Offset _ input
@@ -667,7 +674,7 @@ Definition query_expr_order_behavior (q : query_expr) : query_order_behavior :=
   | QExpr_Group _ _ _ _
   | QExpr_GroupingSets _ _
   | QExpr_Rank _ _ _ _ _ _
-  | QExpr_Window _ _ _ _
+  | QExpr_Window _ _ _ _ _
   | QExpr_Distinct _ => BagReset
   | QExpr_Project _ _
   | QExpr_RowMap _ _ _
@@ -712,7 +719,7 @@ Arguments QExpr_Filter {T relname} _ _.
 Arguments QExpr_Group {T relname} _ _ _ _.
 Arguments QExpr_GroupingSets {T relname} _ _.
 Arguments QExpr_Rank {T relname} _ _ _ _ _ _.
-Arguments QExpr_Window {T relname} _ _ _ _.
+Arguments QExpr_Window {T relname} _ _ _ _ _.
 Arguments QExpr_Distinct {T relname} _.
 Arguments QExpr_OrderBy {T relname} _ _.
 Arguments QExpr_Offset {T relname} _ _.

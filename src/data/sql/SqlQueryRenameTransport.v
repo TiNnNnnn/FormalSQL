@@ -1259,7 +1259,7 @@ Definition query_rank_local
   end.
 
 Definition query_window_local
-    (env : Env.env T)
+    (env : Env.env T) (frame : query_rows_frame)
     (partition_keys order_keys : list (sort_key T))
     (items : list (query_window_item T))
     (rows : list tuple) (outcome : sql_outcome (list tuple)) : Prop :=
@@ -1270,7 +1270,7 @@ Definition query_window_local
           (query_rank_bag_rows (query_rows_bag rows)) ordered_rows /\
         @query_window_rows_outcome T symbol_runtime_error
           aggregate_runtime_error value_is_null env
-          partition_keys items None 0 nil ordered_rows =
+          frame partition_keys items None 0 nil ordered_rows =
           Some (SqlError error)
   | SqlSuccess output =>
       exists ordered_rows window_rows,
@@ -1278,7 +1278,7 @@ Definition query_window_local
           (query_rank_bag_rows (query_rows_bag rows)) ordered_rows /\
         @query_window_rows_outcome T symbol_runtime_error
           aggregate_runtime_error value_is_null env
-          partition_keys items None 0 nil ordered_rows =
+          frame partition_keys items None 0 nil ordered_rows =
           Some (SqlSuccess window_rows) /\
         query_same_rows_as_bag output (query_rows_bag window_rows)
   end.
@@ -1731,13 +1731,13 @@ intros env kind partition_keys order_keys rank_attribute rank_value input outcom
 Qed.
 
 Lemma eval_query_window_unary_lift_iff :
-  forall env partition_keys order_keys items input outcome,
-    eval_query env (QExpr_Window partition_keys order_keys items input)
+  forall env frame partition_keys order_keys items input outcome,
+    eval_query env (QExpr_Window frame partition_keys order_keys items input)
       outcome <->
     query_unary_outcome_lift (eval_query env input)
-      (query_window_local env partition_keys order_keys items) outcome.
+      (query_window_local env frame partition_keys order_keys items) outcome.
 Proof.
-intros env partition_keys order_keys items input outcome; split; intro Heval.
+intros env frame partition_keys order_keys items input outcome; split; intro Heval.
 - inversion Heval; subst.
   + now apply QueryUnaryLiftChildError.
   + apply QueryUnaryLiftLocal with (rows := input_rows); [assumption|].
@@ -2294,7 +2294,7 @@ Qed.
     local premise preserves every legal peer ordering, partition prefix,
     attached value, aggregate error, and output bag. *)
 Theorem QExpr_Window_rename_transport :
-  forall environment_relation rho
+  forall environment_relation rho frame
       left_partition right_partition left_order right_order
       left_items right_items input input',
     query_sort_keys_rename_compatible rho left_partition right_partition ->
@@ -2302,28 +2302,28 @@ Theorem QExpr_Window_rename_transport :
     map rho (map (@qwi_attribute T) left_items) =
       map (@qwi_attribute T) right_items ->
     query_rename_schema_compatible rho
-      (QExpr_Window left_partition left_order left_items input)
-      (QExpr_Window right_partition right_order right_items input') ->
+      (QExpr_Window frame left_partition left_order left_items input)
+      (QExpr_Window frame right_partition right_order right_items input') ->
     query_rename_transport_under environment_relation rho input input' ->
     query_unary_local_rename_compatible environment_relation rho
       (fun env => query_window_local env
-        left_partition left_order left_items)
+        frame left_partition left_order left_items)
       (fun env => query_window_local env
-        right_partition right_order right_items) ->
+        frame right_partition right_order right_items) ->
     query_rename_transport_under environment_relation rho
-      (QExpr_Window left_partition left_order left_items input)
-      (QExpr_Window right_partition right_order right_items input').
+      (QExpr_Window frame left_partition left_order left_items input)
+      (QExpr_Window frame right_partition right_order right_items input').
 Proof.
-intros environment_relation rho
+intros environment_relation rho frame
   left_partition right_partition left_order right_order
   left_items right_items input input'
   _ _ _ Hschema Hinput Hlocal.
 eapply query_unary_constructor_rename_transport with
   (child := input) (child' := input')
   (left_local := fun env =>
-    query_window_local env left_partition left_order left_items)
+    query_window_local env frame left_partition left_order left_items)
   (right_local := fun env =>
-    query_window_local env right_partition right_order right_items);
+    query_window_local env frame right_partition right_order right_items);
   try eassumption; intros env outcome; apply eval_query_window_unary_lift_iff.
 Qed.
 
