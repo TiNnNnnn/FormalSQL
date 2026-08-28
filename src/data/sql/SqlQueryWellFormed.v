@@ -344,8 +344,9 @@ Fixpoint query_expr_admissible
       query_sort_keys_in_scope
         (query_expr_sort input) order_keys /\
       ~ rank_attribute inS query_expr_sort input
-  | QExpr_Window _ partition_keys order_keys items input =>
+  | QExpr_Window frame partition_keys order_keys items input =>
       query_expr_admissible input /\
+      query_rows_frame_well_formed frame /\
       query_sort_keys_in_scope
         (query_expr_sort input) partition_keys /\
       query_sort_keys_in_scope

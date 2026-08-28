@@ -346,8 +346,34 @@ Definition query_window_attach_value
       then value
       else dot T row candidate).
 
-(** Select the current ROWS frame.  Positions are one-based; bounded frames
-    are clipped rather than borrowing extra rows from the opposite edge. *)
+(** Inclusive start boundary as a zero-based slice index. *)
+Definition query_rows_start_index
+    (bound : query_rows_bound) (position partition_length : nat) : nat :=
+  match bound with
+  | QueryRowsUnboundedPreceding => 0
+  | QueryRowsPreceding offset => Nat.pred position - offset
+  | QueryRowsCurrentRow => Nat.pred position
+  | QueryRowsFollowing offset =>
+      Nat.min partition_length (Nat.pred position + offset)
+  | QueryRowsUnboundedFollowing => partition_length
+  end.
+
+(** Exclusive end boundary as a zero-based slice index.  Nat subtraction
+    preserves the SQL empty-frame case when an ending PRECEDING boundary lies
+    before the beginning of the partition. *)
+Definition query_rows_stop_index
+    (bound : query_rows_bound) (position partition_length : nat) : nat :=
+  match bound with
+  | QueryRowsUnboundedPreceding => 0
+  | QueryRowsPreceding offset => position - offset
+  | QueryRowsCurrentRow => position
+  | QueryRowsFollowing offset =>
+      Nat.min partition_length (position + offset)
+  | QueryRowsUnboundedFollowing => partition_length
+  end.
+
+(** Select the current ROWS frame.  Positions are one-based; every boundary
+    is clipped independently and a reversed concrete interval is empty. *)
 Definition query_rows_frame_rows {A : Type}
     (frame : query_rows_frame) (position : nat)
     (prefix partition : list A) : list A :=
@@ -355,8 +381,18 @@ Definition query_rows_frame_rows {A : Type}
   | QueryRowsCumulative => prefix
   | QueryRowsFullPartition => partition
   | QueryRowsBounded preceding following =>
-      let start := Nat.pred position - preceding in
-      let stop := position + following in
+      let partition_length := length partition in
+      let start := query_rows_start_index
+        (QueryRowsPreceding preceding) position partition_length in
+      let stop := query_rows_stop_index
+        (QueryRowsFollowing following) position partition_length in
+      firstn (stop - start) (skipn start partition)
+  | QueryRowsBetween start_bound end_bound =>
+      let partition_length := length partition in
+      let start := query_rows_start_index
+        start_bound position partition_length in
+      let stop := query_rows_stop_index
+        end_bound position partition_length in
       firstn (stop - start) (skipn start partition)
   end.
 

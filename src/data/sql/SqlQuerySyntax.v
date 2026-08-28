@@ -83,12 +83,44 @@ Record query_window_item : Type := QueryWindowItem {
 (** Ranking modes with different peer-gap behavior. *)
 Inductive query_rank_kind : Type := QueryRank | QueryDenseRank.
 
-(** Supported SQL ROWS frames.  Bounded offsets are measured from the
-    current row and clipped at partition boundaries. *)
+(** SQL ROWS boundaries in their syntactic order.  Keeping [CURRENT ROW]
+    distinct from zero-offset bounds lets admissibility reject syntactically
+    invalid start/end combinations even when they would select the same rows. *)
+Inductive query_rows_bound : Type :=
+  | QueryRowsUnboundedPreceding
+  | QueryRowsPreceding : nat -> query_rows_bound
+  | QueryRowsCurrentRow
+  | QueryRowsFollowing : nat -> query_rows_bound
+  | QueryRowsUnboundedFollowing.
+
+Definition query_rows_bound_rank (bound : query_rows_bound) : nat :=
+  match bound with
+  | QueryRowsUnboundedPreceding => 0
+  | QueryRowsPreceding _ => 1
+  | QueryRowsCurrentRow => 2
+  | QueryRowsFollowing _ => 3
+  | QueryRowsUnboundedFollowing => 4
+  end.
+
+(** Supported SQL ROWS frames.  The first three constructors retain the
+    compact forms used by existing clients; [QueryRowsBetween] represents
+    every legal SQL start/end category. *)
 Inductive query_rows_frame : Type :=
   | QueryRowsCumulative
   | QueryRowsFullPartition
-  | QueryRowsBounded : nat -> nat -> query_rows_frame.
+  | QueryRowsBounded : nat -> nat -> query_rows_frame
+  | QueryRowsBetween : query_rows_bound -> query_rows_bound -> query_rows_frame.
+
+Definition query_rows_frame_well_formed (frame : query_rows_frame) : Prop :=
+  match frame with
+  | QueryRowsCumulative
+  | QueryRowsFullPartition
+  | QueryRowsBounded _ _ => True
+  | QueryRowsBetween QueryRowsUnboundedFollowing _ => False
+  | QueryRowsBetween _ QueryRowsUnboundedPreceding => False
+  | QueryRowsBetween start_bound end_bound =>
+      query_rows_bound_rank start_bound <= query_rows_bound_rank end_bound
+  end.
 
 (**
   [query_expr] is the exact relational syntax shared by the ordered-observation
