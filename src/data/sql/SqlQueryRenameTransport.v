@@ -1239,7 +1239,7 @@ Definition query_grouping_sets_local
   end.
 
 Definition query_rank_local
-    (partition_keys order_keys : list (sort_key T))
+    (kind : query_rank_kind) (partition_keys order_keys : list (sort_key T))
     (rank_attribute : attribute T)
     (rank_value : nat -> option value)
     (rows : list tuple) (outcome : sql_outcome (list tuple)) : Prop :=
@@ -1247,13 +1247,13 @@ Definition query_rank_local
   match outcome with
   | SqlError (DataException NumericValueOutOfRange) =>
       @query_rank_rows_outcome T value_is_null
-        partition_keys order_keys rank_attribute
+        kind partition_keys order_keys rank_attribute
         rank_value canonical canonical = None
   | SqlError _ => False
   | SqlSuccess output =>
       exists ranked_rows,
         @query_rank_rows_outcome T value_is_null
-          partition_keys order_keys rank_attribute
+          kind partition_keys order_keys rank_attribute
           rank_value canonical canonical = Some ranked_rows /\
         query_same_rows_as_bag output (query_rows_bag ranked_rows)
   end.
@@ -1702,15 +1702,15 @@ intros env grouping_sets input outcome; split; intro Heval.
 Qed.
 
 Lemma eval_query_rank_unary_lift_iff :
-  forall env partition_keys order_keys rank_attribute rank_value input outcome,
+  forall env kind partition_keys order_keys rank_attribute rank_value input outcome,
     eval_query env
-      (QExpr_Rank partition_keys order_keys rank_attribute rank_value input)
+      (QExpr_Rank kind partition_keys order_keys rank_attribute rank_value input)
       outcome <->
     query_unary_outcome_lift (eval_query env input)
-      (query_rank_local partition_keys order_keys rank_attribute rank_value)
+      (query_rank_local kind partition_keys order_keys rank_attribute rank_value)
       outcome.
 Proof.
-intros env partition_keys order_keys rank_attribute rank_value input outcome;
+intros env kind partition_keys order_keys rank_attribute rank_value input outcome;
   split; intro Heval.
 - inversion Heval; subst.
   + now apply QueryUnaryLiftChildError.
@@ -2257,7 +2257,7 @@ Qed.
     the local contract also preserves the embedding callback's [None] outcome
     as exactly [NumericValueOutOfRange]. *)
 Theorem QExpr_Rank_rename_transport :
-  forall environment_relation rho
+  forall environment_relation rho kind
       left_partition right_partition left_order right_order
       left_rank right_rank left_value right_value input input',
     query_sort_keys_rename_compatible rho left_partition right_partition ->
@@ -2265,28 +2265,28 @@ Theorem QExpr_Rank_rename_transport :
     right_rank = rho left_rank ->
     attribute_rename_fresh_for (query_expr_sort input) rho left_rank ->
     query_rename_schema_compatible rho
-      (QExpr_Rank left_partition left_order left_rank left_value input)
-      (QExpr_Rank right_partition right_order right_rank right_value input') ->
+      (QExpr_Rank kind left_partition left_order left_rank left_value input)
+      (QExpr_Rank kind right_partition right_order right_rank right_value input') ->
     query_rename_transport_under environment_relation rho input input' ->
     query_unary_local_rename_compatible environment_relation rho
       (fun _ => query_rank_local
-        left_partition left_order left_rank left_value)
+        kind left_partition left_order left_rank left_value)
       (fun _ => query_rank_local
-        right_partition right_order right_rank right_value) ->
+        kind right_partition right_order right_rank right_value) ->
     query_rename_transport_under environment_relation rho
-      (QExpr_Rank left_partition left_order left_rank left_value input)
-      (QExpr_Rank right_partition right_order right_rank right_value input').
+      (QExpr_Rank kind left_partition left_order left_rank left_value input)
+      (QExpr_Rank kind right_partition right_order right_rank right_value input').
 Proof.
-intros environment_relation rho
+intros environment_relation rho kind
   left_partition right_partition left_order right_order
   left_rank right_rank left_value right_value input input'
   _ _ _ _ Hschema Hinput Hlocal.
 eapply query_unary_constructor_rename_transport with
   (child := input) (child' := input')
   (left_local := fun _ => query_rank_local
-    left_partition left_order left_rank left_value)
+    kind left_partition left_order left_rank left_value)
   (right_local := fun _ => query_rank_local
-    right_partition right_order right_rank right_value);
+    kind right_partition right_order right_rank right_value);
   try eassumption; intros env outcome; apply eval_query_rank_unary_lift_iff.
 Qed.
 

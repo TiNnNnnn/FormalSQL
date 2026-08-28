@@ -1377,13 +1377,13 @@ Definition query_grouping_sets_bag_relation
     rows; output closure records that SQL row order is not observable above a
     [BagReset] boundary. *)
 Definition query_rank_bag_relation
-    (partition_keys order_keys : list (sort_key T))
+    (kind : query_rank_kind) (partition_keys order_keys : list (sort_key T))
     (rank_attribute : attribute T) (rank_value : nat -> option value) :
     unary_bag_relation T :=
   fun input_bag output_bag =>
     exists ranked_rows,
       @query_rank_rows_outcome T value_is_null
-        partition_keys order_keys rank_attribute rank_value
+        kind partition_keys order_keys rank_attribute rank_value
         (query_rank_bag_rows input_bag) (query_rank_bag_rows input_bag) =
           Some ranked_rows /\
       bag_eq T (rows_bag T ranked_rows) output_bag.
@@ -1602,12 +1602,12 @@ split; intros [evaluated_bag [Heval Hevaluated]].
 Qed.
 
 Lemma query_rank_bag_relation_extensional :
-  forall partition_keys order_keys rank_attribute rank_value,
+  forall kind partition_keys order_keys rank_attribute rank_value,
     unary_bag_relation_extensional
       (query_rank_bag_relation
-        partition_keys order_keys rank_attribute rank_value).
+        kind partition_keys order_keys rank_attribute rank_value).
 Proof.
-intros partition_keys order_keys rank_attribute rank_value
+intros kind partition_keys order_keys rank_attribute rank_value
   input_left input_right output_left output_right Hinput Houtput.
 pose proof (query_rank_bag_rows_eq Hinput) as Hrows.
 unfold query_rank_bag_relation.
@@ -1625,12 +1625,12 @@ Qed.
     claim that the enclosing child query has only one possible bag; that
     independent premise is required by the query-level composition theorem. *)
 Lemma query_rank_bag_relation_functional :
-  forall partition_keys order_keys rank_attribute rank_value,
+  forall kind partition_keys order_keys rank_attribute rank_value,
     unary_bag_relation_functional
       (query_rank_bag_relation
-        partition_keys order_keys rank_attribute rank_value).
+        kind partition_keys order_keys rank_attribute rank_value).
 Proof.
-intros partition_keys order_keys rank_attribute rank_value
+intros kind partition_keys order_keys rank_attribute rank_value
   input_bag first second
   [first_rows [Hfirst Hfirst_bag]]
   [second_rows [Hsecond Hsecond_bag]].
@@ -2136,18 +2136,18 @@ intros env grouping_sets input output; split.
 Qed.
 
 Lemma eval_query_expr_rank_success_iff :
-  forall env partition_keys order_keys rank_attribute rank_value input output,
+  forall env kind partition_keys order_keys rank_attribute rank_value input output,
     eval_query_expr env
-      (QExpr_Rank partition_keys order_keys rank_attribute rank_value input)
+      (QExpr_Rank kind partition_keys order_keys rank_attribute rank_value input)
       (SqlSuccess output) <->
     exists input_rows, exists output_bag,
       eval_query_expr env input (SqlSuccess input_rows) /\
       query_rank_bag_relation
-        partition_keys order_keys rank_attribute rank_value
+        kind partition_keys order_keys rank_attribute rank_value
         (rows_bag T input_rows) output_bag /\
       query_same_rows_as_bag output output_bag.
 Proof.
-intros env partition_keys order_keys rank_attribute rank_value input output.
+intros env kind partition_keys order_keys rank_attribute rank_value input output.
 split.
 - intro Heval; inversion Heval; subst.
   exists input_rows; exists (rows_bag T ranked_rows).
@@ -2347,17 +2347,17 @@ apply query_unary_relational_reset_possible_bags.
 Qed.
 
 Theorem query_rank_success_bags :
-  forall env partition_keys order_keys rank_attribute rank_value input,
+  forall env kind partition_keys order_keys rank_attribute rank_value input,
     rel_equiv
       (query_success_bags env
         (QExpr_Rank
-          partition_keys order_keys rank_attribute rank_value input))
+          kind partition_keys order_keys rank_attribute rank_value input))
       (lift_possible_bag_unary
         (query_rank_bag_relation
-          partition_keys order_keys rank_attribute rank_value)
+          kind partition_keys order_keys rank_attribute rank_value)
         (query_success_bags env input)).
 Proof.
-intros env partition_keys order_keys rank_attribute rank_value input.
+intros env kind partition_keys order_keys rank_attribute rank_value input.
 apply query_unary_relational_reset_possible_bags.
 - apply eval_query_expr_rank_success_iff.
 - apply query_rank_bag_relation_extensional.
@@ -2422,29 +2422,29 @@ Qed.
     abstraction.  Thus any bag-theory proof for an order-insensitive child
     can be reused below Rank without identifying ordered child lists. *)
 Theorem query_rank_success_bags_congr :
-  forall env partition_keys order_keys rank_attribute rank_value left right,
+  forall env kind partition_keys order_keys rank_attribute rank_value left right,
     rel_equiv (query_success_bags env left)
               (query_success_bags env right) ->
     rel_equiv
       (query_success_bags env
         (QExpr_Rank
-          partition_keys order_keys rank_attribute rank_value left))
+          kind partition_keys order_keys rank_attribute rank_value left))
       (query_success_bags env
         (QExpr_Rank
-          partition_keys order_keys rank_attribute rank_value right)).
+          kind partition_keys order_keys rank_attribute rank_value right)).
 Proof.
-intros env partition_keys order_keys rank_attribute rank_value
+intros env kind partition_keys order_keys rank_attribute rank_value
   left right Hinputs output_bag.
 pose proof
-  (query_rank_success_bags env partition_keys order_keys
+  (query_rank_success_bags env kind partition_keys order_keys
     rank_attribute rank_value left output_bag) as Hleft.
 pose proof
-  (query_rank_success_bags env partition_keys order_keys
+  (query_rank_success_bags env kind partition_keys order_keys
     rank_attribute rank_value right output_bag) as Hright.
 pose proof
   (lift_possible_bag_unary_congr
     (query_rank_bag_relation
-      partition_keys order_keys rank_attribute rank_value)
+      kind partition_keys order_keys rank_attribute rank_value)
     Hinputs output_bag) as Hlift.
 split; intro Hresult.
 - apply (proj2 Hright), (proj1 Hlift), (proj1 Hleft), Hresult.

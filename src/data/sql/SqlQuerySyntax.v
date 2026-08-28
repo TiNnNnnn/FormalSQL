@@ -80,6 +80,9 @@ Record query_window_item : Type := QueryWindowItem {
   qwi_function : query_window_function
 }.
 
+(** Ranking modes with different peer-gap behavior. *)
+Inductive query_rank_kind : Type := QueryRank | QueryDenseRank.
+
 (**
   [query_expr] is the exact relational syntax shared by the ordered-observation
   semantics and generated Logos problems.  Every relational operator consumes
@@ -143,14 +146,13 @@ Inductive query_expr : Type :=
         (list (scalar_expr ScalarResultValue * attribute T) *
          list (scalar_expr ScalarResultValue)) ->
       query_expr -> query_expr
-  (** PostgreSQL [rank()] over already-evaluated partition and ordering key
-      attributes.  The adapter embeds the one-based natural rank in the
-      concrete SQL value domain (BIGINT for the TNull instance).  This is a
-      bag reset: the rank attached to a row depends only on its partition and
-      the multiset of strictly preceding ordering keys, never on the child
-      representative list. *)
+  (** PostgreSQL [rank()] or [dense_rank()] over already-evaluated partition
+      and ordering key attributes.  The adapter embeds the one-based natural
+      result in the concrete SQL value domain (BIGINT for the TNull instance).
+      This is a bag reset: the value depends only on the partition and order
+      key multiset, never on the child representative list. *)
   | QExpr_Rank :
-      list (sort_key T) -> list (sort_key T) -> attribute T ->
+      query_rank_kind -> list (sort_key T) -> list (sort_key T) -> attribute T ->
       (nat -> option (value T)) -> query_expr -> query_expr
   (** Declarative SQL [ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW]
       window evaluation.  The semantics chooses every ordering permitted by
@@ -265,7 +267,7 @@ Fixpoint query_expr_contains_analysis_error
       query_expr_contains_analysis_error left_query ||
       query_expr_contains_analysis_error right_query
   | QExpr_RowMap _ _ input
-  | QExpr_Rank _ _ _ _ input
+  | QExpr_Rank _ _ _ _ _ input
   | QExpr_Window _ _ _ input
   | QExpr_Distinct input
   | QExpr_OrderBy _ input
@@ -355,7 +357,7 @@ Fixpoint query_expr_boolean_sites
       flat_map (fun item => scalar_expr_boolean_sites (fst item))
         select_list ++ query_expr_boolean_sites input
   | QExpr_RowMap _ _ input
-  | QExpr_Rank _ _ _ _ input
+  | QExpr_Rank _ _ _ _ _ input
   | QExpr_Window _ _ _ input
   | QExpr_Distinct input
   | QExpr_OrderBy _ input
@@ -555,7 +557,7 @@ Fixpoint query_expr_table_references
       flat_map (fun item => scalar_expr_table_references (fst item))
         select_list ++ query_expr_table_references input
   | QExpr_RowMap _ _ input
-  | QExpr_Rank _ _ _ _ input
+  | QExpr_Rank _ _ _ _ _ input
   | QExpr_Window _ _ _ input
   | QExpr_Distinct input
   | QExpr_OrderBy _ input
@@ -664,7 +666,7 @@ Definition query_expr_order_behavior (q : query_expr) : query_order_behavior :=
   | QExpr_Join _ _ _ _ _ _ _
   | QExpr_Group _ _ _ _
   | QExpr_GroupingSets _ _
-  | QExpr_Rank _ _ _ _ _
+  | QExpr_Rank _ _ _ _ _ _
   | QExpr_Window _ _ _ _
   | QExpr_Distinct _ => BagReset
   | QExpr_Project _ _
@@ -709,7 +711,7 @@ Arguments QExpr_RowMap {T relname} _ _ _.
 Arguments QExpr_Filter {T relname} _ _.
 Arguments QExpr_Group {T relname} _ _ _ _.
 Arguments QExpr_GroupingSets {T relname} _ _.
-Arguments QExpr_Rank {T relname} _ _ _ _ _.
+Arguments QExpr_Rank {T relname} _ _ _ _ _ _.
 Arguments QExpr_Window {T relname} _ _ _ _.
 Arguments QExpr_Distinct {T relname} _.
 Arguments QExpr_OrderBy {T relname} _ _.

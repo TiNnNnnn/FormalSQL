@@ -336,7 +336,7 @@ Fixpoint query_expr_admissible
           exists group_terms,
             scalar_group_key_terms (snd grouping_set) = Some group_terms)
         grouping_sets
-  | QExpr_Rank partition_keys order_keys rank_attribute _ input =>
+  | QExpr_Rank _ partition_keys order_keys rank_attribute _ input =>
       query_expr_admissible input /\
       type_of_attribute T rank_attribute = rank_type /\
       query_sort_keys_in_scope

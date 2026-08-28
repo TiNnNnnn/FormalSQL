@@ -119,7 +119,7 @@ Fixpoint query_expr_outputs
   | QExpr_RowMap outputs _ _ => outputs
   | QExpr_GroupingSets grouping_sets _ =>
       query_grouping_sets_outputs grouping_sets
-  | QExpr_Rank _ _ rank_attribute _ input =>
+  | QExpr_Rank _ _ _ rank_attribute _ input =>
       query_expr_outputs input ++ rank_attribute :: nil
   | QExpr_Window _ _ items input =>
       query_expr_outputs input ++ map (@qwi_attribute T) items
@@ -251,12 +251,56 @@ Definition query_rank_nat
     (fun candidate =>
       query_rank_precedes partition_keys order_keys candidate row) rows)).
 
+Definition query_rank_peers
+    (partition_keys order_keys : list (sort_key T))
+    (left right : tuple) : bool :=
+  match compare_order_keys value_is_null partition_keys left right,
+        compare_order_keys value_is_null order_keys left right with
+  | Eq, Eq => true
+  | _, _ => false
+  end.
+
+Fixpoint count_distinct_preceding_groups {A : Type}
+    (precedes peers : A -> A -> bool)
+    (seen rows : list A) (row : A) : nat :=
+  match rows with
+  | nil => 0
+  | candidate :: rest =>
+      if precedes candidate row
+      then if existsb
+          (peers candidate) seen
+        then count_distinct_preceding_groups precedes peers seen rest row
+        else S (count_distinct_preceding_groups
+          precedes peers (candidate :: seen) rest row)
+      else count_distinct_preceding_groups precedes peers seen rest row
+  end.
+
+(** [dense_rank()] counts distinct preceding order-key groups and therefore
+    never introduces gaps for peer multiplicity. *)
+Definition query_dense_rank_nat
+    (partition_keys order_keys : list (sort_key T))
+    (rows : list tuple) (row : tuple) : nat :=
+  S (count_distinct_preceding_groups
+    (query_rank_precedes partition_keys order_keys)
+    (query_rank_peers partition_keys order_keys) nil rows row).
+
+Definition query_rank_kind_nat
+    (kind : query_rank_kind)
+    (partition_keys order_keys : list (sort_key T))
+    (rows : list tuple) (row : tuple) : nat :=
+  match kind with
+  | QueryRank => query_rank_nat partition_keys order_keys rows row
+  | QueryDenseRank => query_dense_rank_nat partition_keys order_keys rows row
+  end.
+
 Definition query_rank_row_outcome
+    (kind : query_rank_kind)
     (partition_keys order_keys : list (sort_key T))
     (rank_attribute : attribute T)
     (rank_value : nat -> option value)
     (all_rows : list tuple) (row : tuple) : option tuple :=
-  match rank_value (query_rank_nat partition_keys order_keys all_rows row) with
+  match rank_value
+      (query_rank_kind_nat kind partition_keys order_keys all_rows row) with
   | None => None
   | Some value =>
       Some
@@ -270,6 +314,7 @@ Definition query_rank_row_outcome
   end.
 
 Fixpoint query_rank_rows_outcome
+    (kind : query_rank_kind)
     (partition_keys order_keys : list (sort_key T))
     (rank_attribute : attribute T)
     (rank_value : nat -> option value)
@@ -277,11 +322,11 @@ Fixpoint query_rank_rows_outcome
   match rows with
   | nil => Some nil
   | row :: rows' =>
-      match query_rank_row_outcome partition_keys order_keys rank_attribute
+      match query_rank_row_outcome kind partition_keys order_keys rank_attribute
               rank_value all_rows row with
       | None => None
       | Some ranked_row =>
-          match query_rank_rows_outcome partition_keys order_keys rank_attribute
+          match query_rank_rows_outcome kind partition_keys order_keys rank_attribute
                   rank_value all_rows rows' with
           | None => None
           | Some ranked_rows => Some (ranked_row :: ranked_rows)
@@ -1071,30 +1116,30 @@ Inductive eval_query_expr_outcome
         eval_query_expr_outcome env (QExpr_GroupingSets grouping_sets input)
           (SqlSuccess output)
   | EQuery_RankChildError :
-      forall partition_keys order_keys rank_attribute rank_value input error,
+      forall kind partition_keys order_keys rank_attribute rank_value input error,
         eval_query_expr_outcome env input (SqlError error) ->
         eval_query_expr_outcome env
-          (QExpr_Rank partition_keys order_keys rank_attribute rank_value input)
+          (QExpr_Rank kind partition_keys order_keys rank_attribute rank_value input)
           (SqlError error)
   | EQuery_RankValueError :
-      forall partition_keys order_keys rank_attribute rank_value input input_rows,
+      forall kind partition_keys order_keys rank_attribute rank_value input input_rows,
         eval_query_expr_outcome env input (SqlSuccess input_rows) ->
-        query_rank_rows_outcome partition_keys order_keys rank_attribute
+        query_rank_rows_outcome kind partition_keys order_keys rank_attribute
           rank_value (query_rank_bag_rows (query_rows_bag input_rows))
           (query_rank_bag_rows (query_rows_bag input_rows)) = None ->
         eval_query_expr_outcome env
-          (QExpr_Rank partition_keys order_keys rank_attribute rank_value input)
+          (QExpr_Rank kind partition_keys order_keys rank_attribute rank_value input)
           (SqlError (DataException NumericValueOutOfRange))
   | EQuery_RankSuccess :
-      forall partition_keys order_keys rank_attribute rank_value input
+      forall kind partition_keys order_keys rank_attribute rank_value input
              input_rows ranked_rows output,
         eval_query_expr_outcome env input (SqlSuccess input_rows) ->
-        query_rank_rows_outcome partition_keys order_keys rank_attribute
+        query_rank_rows_outcome kind partition_keys order_keys rank_attribute
           rank_value (query_rank_bag_rows (query_rows_bag input_rows))
           (query_rank_bag_rows (query_rows_bag input_rows)) = Some ranked_rows ->
         query_same_rows_as_bag output (query_rows_bag ranked_rows) ->
         eval_query_expr_outcome env
-          (QExpr_Rank partition_keys order_keys rank_attribute rank_value input)
+          (QExpr_Rank kind partition_keys order_keys rank_attribute rank_value input)
           (SqlSuccess output)
   | EQuery_WindowChildError :
       forall partition_keys order_keys items input error,

@@ -614,7 +614,7 @@ Inductive query_expr_context : Type :=
       @query_select_list T relname -> scalar_value_list_context ->
       list (@query_grouping_set T relname) -> query_expr T relname ->
       query_expr_context
-  | QCtx_Rank : list (SqlOrder.sort_key T) ->
+  | QCtx_Rank : query_rank_kind -> list (SqlOrder.sort_key T) ->
       list (SqlOrder.sort_key T) -> attribute T ->
       (nat -> option value) -> query_expr_context -> query_expr_context
   | QCtx_Window : list (SqlOrder.sort_key T) ->
@@ -637,7 +637,7 @@ Fixpoint query_expr_context_demand
   | QCtx_JoinRight _ _ _ _ _ _ child
   | QCtx_Project _ child | QCtx_RowMap _ _ child
   | QCtx_FilterInput _ child | QCtx_GroupInput _ _ _ child
-  | QCtx_GroupingSets _ child | QCtx_Rank _ _ _ _ child
+  | QCtx_GroupingSets _ child | QCtx_Rank _ _ _ _ _ child
   | QCtx_Window _ _ _ child | QCtx_Distinct child
   | QCtx_OrderBy _ child | QCtx_Offset _ child | QCtx_Fetch _ child =>
       query_expr_context_demand child
@@ -737,8 +737,8 @@ Fixpoint plug_query_expr_context
           (select_list,
             plug_scalar_value_list_context group_keys replacement) :: suffix)
         input
-  | QCtx_Rank partition_keys order_keys rank_attribute rank_value child =>
-      QExpr_Rank partition_keys order_keys rank_attribute rank_value
+  | QCtx_Rank kind partition_keys order_keys rank_attribute rank_value child =>
+      QExpr_Rank kind partition_keys order_keys rank_attribute rank_value
         (plug_query_expr_context child replacement)
   | QCtx_Window partition_keys order_keys items child =>
       QExpr_Window partition_keys order_keys items
@@ -1405,13 +1405,13 @@ intros env outcome; split; intro Heval; inversion Heval; subst.
 Qed.
 
 Lemma query_expr_rank_global_typed_congr :
-  forall partition_keys order_keys rank_attribute rank_value input input',
+  forall kind partition_keys order_keys rank_attribute rank_value input input',
     query_expr_global_typed_outcome_equiv input input' ->
     query_expr_global_typed_outcome_equiv
-      (QExpr_Rank partition_keys order_keys rank_attribute rank_value input)
-      (QExpr_Rank partition_keys order_keys rank_attribute rank_value input').
+      (QExpr_Rank kind partition_keys order_keys rank_attribute rank_value input)
+      (QExpr_Rank kind partition_keys order_keys rank_attribute rank_value input').
 Proof.
-intros partition_keys order_keys rank_attribute rank_value input input'
+intros kind partition_keys order_keys rank_attribute rank_value input input'
   [Houtputs Hinput].
 split.
 - cbn [query_expr_outputs]. now rewrite Houtputs.
