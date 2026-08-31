@@ -2117,6 +2117,50 @@ intros env kind predicate matched_select left_select right_select
   + eapply EQuery_JoinBagError; eassumption.
 Qed.
 
+Lemma eval_query_expr_apply_success_iff :
+  forall env kind predicate matched_select left_select right_select
+         left right output,
+    eval_query_expr env
+      (QExpr_Apply kind predicate matched_select left_select right_select
+        left right) (SqlSuccess output) <->
+    exists left_rows,
+      eval_query_expr env left (SqlSuccess left_rows) /\
+      @eval_apply_rows_outcome T relname basesort instance unknown
+        symbol_runtime_error aggregate_runtime_error value_is_null
+        boolean_schedule env kind predicate
+        matched_select left_select right_select right left_rows
+        (SqlSuccess output).
+Proof.
+intros env kind predicate matched_select left_select right_select
+  left right output; split.
+- intro Heval; inversion Heval; subst; eauto.
+- intros [left_rows [Hleft Happly]].
+  now apply EQuery_ApplyRows with (left_rows := left_rows).
+Qed.
+
+Lemma eval_query_expr_apply_error_iff :
+  forall env kind predicate matched_select left_select right_select
+         left right error,
+    eval_query_expr env
+      (QExpr_Apply kind predicate matched_select left_select right_select
+        left right) (SqlError error) <->
+    eval_query_expr env left (SqlError error) \/
+    exists left_rows,
+      eval_query_expr env left (SqlSuccess left_rows) /\
+      @eval_apply_rows_outcome T relname basesort instance unknown
+        symbol_runtime_error aggregate_runtime_error value_is_null
+        boolean_schedule env kind predicate
+        matched_select left_select right_select right left_rows
+        (SqlError error).
+Proof.
+intros env kind predicate matched_select left_select right_select
+  left right error; split.
+- intro Heval; inversion Heval; subst; eauto.
+- intros [Hleft | [left_rows [Hleft Happly]]].
+  + now apply EQuery_ApplyLeftError.
+  + now apply EQuery_ApplyRows with (left_rows := left_rows).
+Qed.
+
 Lemma eval_query_expr_distinct_success_iff :
   forall env input output,
     eval_query_expr env (QExpr_Distinct input) (SqlSuccess output) <->

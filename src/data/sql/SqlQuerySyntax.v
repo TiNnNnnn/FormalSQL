@@ -155,6 +155,16 @@ Inductive query_expr : Type :=
       list (scalar_expr ScalarResultValue * attribute T) ->
       list (scalar_expr ScalarResultValue * attribute T) ->
       query_expr -> query_expr -> query_expr
+  (** A dependent row-producing apply evaluates its right query separately in
+      the environment extended by each left row.  Projection lists have the
+      same matched/left/right contracts as [QExpr_Join]; admissibility limits
+      this constructor to INNER and LEFT kinds. *)
+  | QExpr_Apply :
+      query_join_kind -> scalar_expr ScalarResultBoolean ->
+      list (scalar_expr ScalarResultValue * attribute T) ->
+      list (scalar_expr ScalarResultValue * attribute T) ->
+      list (scalar_expr ScalarResultValue * attribute T) ->
+      query_expr -> query_expr -> query_expr
   (** Every projection item is one value-typed scalar expression paired with
       its resolved output attribute. *)
   | QExpr_Project :
@@ -299,6 +309,8 @@ Fixpoint query_expr_contains_analysis_error
       query_expr_contains_analysis_error left_query ||
       query_expr_contains_analysis_error right_query
   | QExpr_Join _ predicate matched_select left_select right_select
+      left_query right_query
+  | QExpr_Apply _ predicate matched_select left_select right_select
       left_query right_query =>
       scalar_expr_contains_analysis_error predicate ||
       existsb
@@ -392,6 +404,8 @@ Fixpoint query_expr_boolean_sites
       query_expr_boolean_sites left_query ++
         query_expr_boolean_sites right_query
   | QExpr_Join _ predicate matched_select left_select right_select
+      left_query right_query
+  | QExpr_Apply _ predicate matched_select left_select right_select
       left_query right_query =>
       scalar_expr_boolean_sites predicate ++
       flat_map (fun item => scalar_expr_boolean_sites (fst item))
@@ -595,6 +609,8 @@ Fixpoint query_expr_table_references
       query_expr_table_references left_query ++
         query_expr_table_references right_query
   | QExpr_Join _ predicate matched_select left_select right_select
+      left_query right_query
+  | QExpr_Apply _ predicate matched_select left_select right_select
       left_query right_query =>
       scalar_expr_table_references predicate ++
       flat_map (fun item => scalar_expr_table_references (fst item))
@@ -727,7 +743,8 @@ Definition query_expr_order_behavior (q : query_expr) : query_order_behavior :=
   | QExpr_Project _ _
   | QExpr_RowMap _ _ _
   | QExpr_Filter _ _
-  | QExpr_Assert _ _ _ => OrderPreserving
+  | QExpr_Assert _ _ _
+  | QExpr_Apply _ _ _ _ _ _ _ => OrderPreserving
   | QExpr_OrderBy _ _ => OrderEstablishing
   | QExpr_Offset _ _
   | QExpr_Fetch _ _ => OrderConsuming
@@ -762,6 +779,7 @@ Arguments QExpr_Set {T relname} _ _ _.
 Arguments QExpr_NaturalJoin {T relname} _ _.
 Arguments QExpr_CrossJoin {T relname} _ _.
 Arguments QExpr_Join {T relname} _ _ _ _ _ _ _.
+Arguments QExpr_Apply {T relname} _ _ _ _ _ _ _.
 Arguments QExpr_Project {T relname} _ _.
 Arguments QExpr_RowMap {T relname} _ _ _.
 Arguments QExpr_Filter {T relname} _ _.

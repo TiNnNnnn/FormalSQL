@@ -1201,6 +1201,17 @@ Definition query_filter_local
     symbol_runtime_error aggregate_runtime_error value_is_null boolean_schedule
     env expression rows outcome.
 
+Definition query_apply_local
+    (env : Env.env T) (kind : query_join_kind)
+    (predicate : scalar_expr T relname ScalarResultBoolean)
+    (matched_select left_select right_select : @query_select_list T relname)
+    (right : query_expr T relname)
+    (left_rows : list tuple) (outcome : sql_outcome (list tuple)) : Prop :=
+  @eval_apply_rows_outcome T relname basesort instance unknown
+    symbol_runtime_error aggregate_runtime_error value_is_null
+    boolean_schedule env kind predicate matched_select left_select right_select
+    right left_rows outcome.
+
 (** Assertion-local outcomes are kept as a relation because scalar
     subqueries and Boolean schedules may expose more than one exact result.
     The enclosing unary lift remains responsible for child errors. *)
@@ -1650,6 +1661,26 @@ intros env select_list input outcome; split; intro Heval.
 - inversion Heval; subst.
   + now apply EQuery_ProjectChildError.
   + eapply EQuery_ProjectRows with (input_rows := rows); eassumption.
+Qed.
+
+Lemma eval_query_apply_unary_lift_iff :
+  forall env kind predicate matched_select left_select right_select
+      left right outcome,
+    eval_query env
+      (QExpr_Apply kind predicate matched_select left_select right_select
+        left right) outcome <->
+    query_unary_outcome_lift (eval_query env left)
+      (query_apply_local env kind predicate
+        matched_select left_select right_select right) outcome.
+Proof.
+intros env kind predicate matched_select left_select right_select
+  left right outcome; split; intro Heval.
+- inversion Heval; subst.
+  + now apply QueryUnaryLiftChildError.
+  + now apply QueryUnaryLiftLocal with (rows := left_rows).
+- inversion Heval; subst.
+  + now apply EQuery_ApplyLeftError.
+  + now apply EQuery_ApplyRows with (left_rows := rows).
 Qed.
 
 Lemma eval_query_row_map_unary_lift_iff :
@@ -2171,6 +2202,54 @@ eapply query_unary_constructor_rename_transport with
 - now apply query_row_map_local_rename_compatible_of_scheduler.
 - intros env outcome; apply eval_query_row_map_unary_lift_iff.
 - intros env outcome; apply eval_query_row_map_unary_lift_iff.
+Qed.
+
+(** Dependent Apply is a unary constructor over its left input whose local
+    scheduler evaluates the right query under every reachable left-row
+    environment.  The explicit right/predicate premises expose those two
+    scoped obligations; [Hlocal] packages their row-by-row composition with
+    INNER/LEFT projection and NULL-extension. *)
+Theorem QExpr_Apply_rename_transport :
+  forall environment_relation rho kind
+      left_predicate right_predicate
+      left_matched right_matched left_left_select right_left_select
+      left_right_select right_right_select left left' right right',
+    query_rename_schema_compatible rho
+      (QExpr_Apply kind left_predicate
+        left_matched left_left_select left_right_select left right)
+      (QExpr_Apply kind right_predicate
+        right_matched right_left_select right_right_select left' right') ->
+    query_rename_transport_under environment_relation rho left left' ->
+    query_rename_transport_under
+      (query_row_environment_rename environment_relation rho)
+      rho right right' ->
+    query_scalar_expr_outcome_rename_compatible
+      (query_row_environment_rename environment_relation rho)
+      left_predicate right_predicate ->
+    query_unary_local_rename_compatible environment_relation rho
+      (fun env => query_apply_local env kind left_predicate
+        left_matched left_left_select left_right_select right)
+      (fun env => query_apply_local env kind right_predicate
+        right_matched right_left_select right_right_select right') ->
+    query_rename_transport_under environment_relation rho
+      (QExpr_Apply kind left_predicate
+        left_matched left_left_select left_right_select left right)
+      (QExpr_Apply kind right_predicate
+        right_matched right_left_select right_right_select left' right').
+Proof.
+intros environment_relation rho kind
+  left_predicate right_predicate
+  left_matched right_matched left_left_select right_left_select
+  left_right_select right_right_select left left' right right'
+  Hschema Hleft _ _ Hlocal.
+eapply query_unary_constructor_rename_transport with
+  (child := left) (child' := left')
+  (left_local := fun env => query_apply_local env kind left_predicate
+    left_matched left_left_select left_right_select right)
+  (right_local := fun env => query_apply_local env kind right_predicate
+    right_matched right_left_select right_right_select right');
+  try eassumption;
+  intros env outcome; apply eval_query_apply_unary_lift_iff.
 Qed.
 
 (** Filter transport requires exact expression outcomes in row-extended paired

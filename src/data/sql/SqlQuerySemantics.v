@@ -113,6 +113,11 @@ Fixpoint query_expr_outputs
       | QueryJoinSemi | QueryJoinAnti => scalar_select_outputs left_select
       | _ => scalar_select_outputs matched_select
       end
+  | QExpr_Apply kind _ matched_select left_select _ _ _ =>
+      match kind with
+      | QueryJoinSemi | QueryJoinAnti => scalar_select_outputs left_select
+      | _ => scalar_select_outputs matched_select
+      end
   | QExpr_Project select_list _
   | QExpr_Group select_list _ _ _ =>
       scalar_select_outputs select_list
@@ -607,6 +612,14 @@ Definition group_cons_outcome
   | SqlSuccess output => SqlSuccess (row :: output)
   end.
 
+Definition apply_cons_outcome
+    (head : list tuple) (tail : sql_outcome (list tuple)) :
+    sql_outcome (list tuple) :=
+  match tail with
+  | SqlError error => SqlError error
+  | SqlSuccess rows => SqlSuccess (head ++ rows)
+  end.
+
 (** A condition matrix records one coherent TRUE/non-TRUE choice for every
     occurrence pair from one chosen left outcome and one chosen right
     outcome.  SQL joins retain a pair exactly when the condition is TRUE;
@@ -1093,6 +1106,22 @@ Inductive eval_query_expr_outcome
         eval_query_expr_outcome env
           (QExpr_Join kind predicate matched_select left_select right_select
             left right) (SqlSuccess output)
+  | EQuery_ApplyLeftError :
+      forall kind predicate matched_select left_select right_select
+             left right error,
+        eval_query_expr_outcome env left (SqlError error) ->
+        eval_query_expr_outcome env
+          (QExpr_Apply kind predicate matched_select left_select right_select
+            left right) (SqlError error)
+  | EQuery_ApplyRows :
+      forall kind predicate matched_select left_select right_select
+             left right left_rows outcome,
+        eval_query_expr_outcome env left (SqlSuccess left_rows) ->
+        eval_apply_rows_outcome env kind predicate
+          matched_select left_select right_select right left_rows outcome ->
+        eval_query_expr_outcome env
+          (QExpr_Apply kind predicate matched_select left_select right_select
+            left right) outcome
   | EQuery_ProjectChildError :
       forall select_list input error,
         eval_query_expr_outcome env input (SqlError error) ->
@@ -1557,6 +1586,56 @@ with eval_project_join_sources_outcome
                 matched_select left_select right_select source)
               values)
             tail)
+
+(** A dependent Apply preserves the chosen left-row order and evaluates the
+    right query once in each row-extended environment.  Each local INNER/LEFT
+    join remains bag-reset, while the outer recursion records SQL's per-row
+    demand and stops on the first reachable error in that representative. *)
+with eval_apply_rows_outcome
+    (env : Env.env T) :
+    query_join_kind -> scalar_expr T relname ScalarResultBoolean ->
+    @query_select_list T relname -> @query_select_list T relname ->
+    @query_select_list T relname -> query_expr T relname ->
+    list tuple -> sql_outcome (list tuple) -> Prop :=
+  | EApplyRows_Nil :
+      forall kind predicate matched_select left_select right_select right,
+        eval_apply_rows_outcome env kind predicate
+          matched_select left_select right_select right nil (SqlSuccess nil)
+  | EApplyRows_RightError :
+      forall kind predicate matched_select left_select right_select
+             right left_row left_rows error,
+        eval_query_expr_outcome (env_t T env left_row) right
+          (SqlError error) ->
+        eval_apply_rows_outcome env kind predicate
+          matched_select left_select right_select right
+          (left_row :: left_rows) (SqlError error)
+  | EApplyRows_JoinError :
+      forall kind predicate matched_select left_select right_select
+             right left_row left_rows right_rows error,
+        eval_query_expr_outcome (env_t T env left_row) right
+          (SqlSuccess right_rows) ->
+        eval_join_bag_outcome env kind predicate
+          matched_select left_select right_select
+          (query_rows_bag (left_row :: nil)) (query_rows_bag right_rows)
+          (SqlError error) ->
+        eval_apply_rows_outcome env kind predicate
+          matched_select left_select right_select right
+          (left_row :: left_rows) (SqlError error)
+  | EApplyRows_Cons :
+      forall kind predicate matched_select left_select right_select
+             right left_row left_rows right_rows head_bag head_rows tail,
+        eval_query_expr_outcome (env_t T env left_row) right
+          (SqlSuccess right_rows) ->
+        eval_join_bag_outcome env kind predicate
+          matched_select left_select right_select
+          (query_rows_bag (left_row :: nil)) (query_rows_bag right_rows)
+          (SqlSuccess head_bag) ->
+        query_same_rows_as_bag head_rows head_bag ->
+        eval_apply_rows_outcome env kind predicate
+          matched_select left_select right_select right left_rows tail ->
+        eval_apply_rows_outcome env kind predicate
+          matched_select left_select right_select right
+          (left_row :: left_rows) (apply_cons_outcome head_rows tail)
 
 (** Native cardinality demand for EXISTS.  Transparent target-only operators
     reuse the same recursively chosen cardinality; value/cardinality-sensitive

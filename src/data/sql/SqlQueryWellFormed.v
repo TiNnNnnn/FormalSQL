@@ -287,6 +287,38 @@ Fixpoint query_expr_admissible
                 type_of_attribute T (snd item))
             left_select
       end
+  | QExpr_Apply kind predicate matched_select left_select right_select
+      left_query right_query =>
+      scalar_expr_admissible ScalarPhaseOn predicate /\
+      query_expr_admissible left_query /\
+      query_expr_admissible right_query /\
+      query_join_projection_sorts_compatible
+        kind matched_select left_select right_select /\
+      query_join_projections_unique
+        kind matched_select left_select right_select /\
+      match kind with
+      | QueryJoinInner =>
+          prop_forall
+            (fun item =>
+              scalar_expr_admissible ScalarPhaseRowSelect (fst item) /\
+              scalar_expr_type (fst item) =
+                type_of_attribute T (snd item))
+            matched_select
+      | QueryJoinLeft =>
+          prop_forall
+            (fun item =>
+              scalar_expr_admissible ScalarPhaseRowSelect (fst item) /\
+              scalar_expr_type (fst item) =
+                type_of_attribute T (snd item))
+            matched_select /\
+          prop_forall
+            (fun item =>
+              scalar_expr_admissible ScalarPhaseRowSelect (fst item) /\
+              scalar_expr_type (fst item) =
+                type_of_attribute T (snd item))
+            left_select
+      | QueryJoinRight | QueryJoinFull | QueryJoinSemi | QueryJoinAnti => False
+      end
   | QExpr_Project select_list input =>
       query_expr_admissible input /\
       query_select_list_outputs_unique select_list /\

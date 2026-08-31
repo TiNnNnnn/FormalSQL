@@ -93,6 +93,10 @@ Local Abbreviation eval_join_bag :=
   (@eval_join_bag_outcome T relname basesort instance unknown
     symbol_runtime_error aggregate_runtime_error value_is_null
     boolean_schedule).
+Local Abbreviation eval_apply_rows :=
+  (@eval_apply_rows_outcome T relname basesort instance unknown
+    symbol_runtime_error aggregate_runtime_error value_is_null
+    boolean_schedule).
 Ltac transport_query_forward equivalence :=
   match goal with
   | Hsource : eval_query ?current_env _ ?source_outcome
@@ -576,6 +580,35 @@ Inductive query_expr_context : Type :=
       @query_select_list T relname -> @query_select_list T relname ->
       scalar_select_context -> query_expr T relname ->
       query_expr T relname -> query_expr_context
+  | QCtx_ApplyLeft : query_join_kind ->
+      scalar_expr T relname ScalarResultBoolean ->
+      @query_select_list T relname -> @query_select_list T relname ->
+      @query_select_list T relname -> query_expr_context ->
+      query_expr T relname -> query_expr_context
+  | QCtx_ApplyRight : query_join_kind ->
+      scalar_expr T relname ScalarResultBoolean ->
+      @query_select_list T relname -> @query_select_list T relname ->
+      @query_select_list T relname -> query_expr T relname ->
+      query_expr_context -> query_expr_context
+  | QCtx_ApplyPredicate : query_join_kind ->
+      scalar_expr_context ScalarResultBoolean ->
+      @query_select_list T relname -> @query_select_list T relname ->
+      @query_select_list T relname -> query_expr T relname ->
+      query_expr T relname -> query_expr_context
+  | QCtx_ApplyMatchedSelect : query_join_kind ->
+      scalar_expr T relname ScalarResultBoolean -> scalar_select_context ->
+      @query_select_list T relname -> @query_select_list T relname ->
+      query_expr T relname -> query_expr T relname -> query_expr_context
+  | QCtx_ApplyLeftSelect : query_join_kind ->
+      scalar_expr T relname ScalarResultBoolean ->
+      @query_select_list T relname -> scalar_select_context ->
+      @query_select_list T relname -> query_expr T relname ->
+      query_expr T relname -> query_expr_context
+  | QCtx_ApplyRightSelect : query_join_kind ->
+      scalar_expr T relname ScalarResultBoolean ->
+      @query_select_list T relname -> @query_select_list T relname ->
+      scalar_select_context -> query_expr T relname ->
+      query_expr T relname -> query_expr_context
   | QCtx_Project : @query_select_list T relname -> query_expr_context ->
       query_expr_context
   | QCtx_ProjectSelect : scalar_select_context -> query_expr T relname ->
@@ -641,6 +674,8 @@ Fixpoint query_expr_context_demand
   | QCtx_CrossJoinLeft child _ | QCtx_CrossJoinRight _ child
   | QCtx_JoinLeft _ _ _ _ _ child _
   | QCtx_JoinRight _ _ _ _ _ _ child
+  | QCtx_ApplyLeft _ _ _ _ _ child _
+  | QCtx_ApplyRight _ _ _ _ _ _ child
   | QCtx_Project _ child | QCtx_RowMap _ _ child
   | QCtx_FilterInput _ child | QCtx_AssertInput _ _ child
   | QCtx_GroupInput _ _ _ child
@@ -650,9 +685,14 @@ Fixpoint query_expr_context_demand
       query_expr_context_demand child
   | QCtx_JoinPredicate _ child _ _ _ _ _ =>
       scalar_expr_context_demand child
+  | QCtx_ApplyPredicate _ child _ _ _ _ _ =>
+      scalar_expr_context_demand child
   | QCtx_JoinMatchedSelect _ _ child _ _ _ _
   | QCtx_JoinLeftSelect _ _ _ child _ _ _
   | QCtx_JoinRightSelect _ _ _ _ child _ _
+  | QCtx_ApplyMatchedSelect _ _ child _ _ _ _
+  | QCtx_ApplyLeftSelect _ _ _ child _ _ _
+  | QCtx_ApplyRightSelect _ _ _ _ child _ _
   | QCtx_ProjectSelect child _
   | QCtx_GroupSelect child _ _ _
   | QCtx_GroupingSetsSelect _ child _ _ _ =>
@@ -707,6 +747,33 @@ Fixpoint plug_query_expr_context
   | QCtx_JoinRightSelect kind predicate matched_select left_select
       right_select left_query right_query =>
       QExpr_Join kind predicate matched_select left_select
+        (plug_scalar_select_context right_select replacement)
+        left_query right_query
+  | QCtx_ApplyLeft kind predicate matched_select left_select right_select
+      child fixed_query =>
+      QExpr_Apply kind predicate matched_select left_select right_select
+        (plug_query_expr_context child replacement) fixed_query
+  | QCtx_ApplyRight kind predicate matched_select left_select right_select
+      fixed_query child =>
+      QExpr_Apply kind predicate matched_select left_select right_select
+        fixed_query (plug_query_expr_context child replacement)
+  | QCtx_ApplyPredicate kind predicate matched_select left_select right_select
+      left_query right_query =>
+      QExpr_Apply kind (plug_scalar_expr_context predicate replacement)
+        matched_select left_select right_select left_query right_query
+  | QCtx_ApplyMatchedSelect kind predicate matched_select left_select
+      right_select left_query right_query =>
+      QExpr_Apply kind predicate
+        (plug_scalar_select_context matched_select replacement)
+        left_select right_select left_query right_query
+  | QCtx_ApplyLeftSelect kind predicate matched_select left_select
+      right_select left_query right_query =>
+      QExpr_Apply kind predicate matched_select
+        (plug_scalar_select_context left_select replacement)
+        right_select left_query right_query
+  | QCtx_ApplyRightSelect kind predicate matched_select left_select
+      right_select left_query right_query =>
+      QExpr_Apply kind predicate matched_select left_select
         (plug_scalar_select_context right_select replacement)
         left_query right_query
   | QCtx_Project select_list child =>
@@ -1304,6 +1371,79 @@ intros env outcome; split; intro Heval; inversion Heval; subst.
   + transport_query_backward Hright.
   + eassumption.
   + eassumption.
+Qed.
+
+Lemma eval_apply_rows_query_global_congr_forward :
+  forall right right',
+    query_expr_global_outcome_equiv right right' ->
+    forall env kind predicate matched_select left_select right_select
+           left_rows outcome,
+      eval_apply_rows env kind predicate matched_select left_select
+        right_select right left_rows outcome ->
+      eval_apply_rows env kind predicate matched_select left_select
+        right_select right' left_rows outcome.
+Proof.
+intros right right' Hright env kind predicate matched_select left_select
+  right_select left_rows outcome Heval.
+induction Heval.
+- constructor.
+- apply EApplyRows_RightError.
+  transport_query_forward Hright.
+- eapply EApplyRows_JoinError.
+  + transport_query_forward Hright.
+  + eassumption.
+- eapply EApplyRows_Cons.
+  + transport_query_forward Hright.
+  + eassumption.
+  + eassumption.
+  + exact (IHHeval Hright).
+Qed.
+
+Lemma eval_apply_rows_query_global_congr :
+  forall right right',
+    query_expr_global_outcome_equiv right right' ->
+    forall env kind predicate matched_select left_select right_select
+           left_rows outcome,
+      eval_apply_rows env kind predicate matched_select left_select
+        right_select right left_rows outcome <->
+      eval_apply_rows env kind predicate matched_select left_select
+        right_select right' left_rows outcome.
+Proof.
+intros right right' Hright env kind predicate matched_select left_select
+  right_select left_rows outcome; split; intro Heval.
+- now eapply eval_apply_rows_query_global_congr_forward.
+- eapply eval_apply_rows_query_global_congr_forward; [|exact Heval].
+  intros current_env current_outcome; symmetry.
+  apply Hright.
+Qed.
+
+Lemma query_expr_apply_global_typed_congr :
+  forall kind predicate matched_select left_select right_select
+         left left' right right',
+    query_expr_global_typed_outcome_equiv left left' ->
+    query_expr_global_typed_outcome_equiv right right' ->
+    query_expr_global_typed_outcome_equiv
+      (QExpr_Apply kind predicate matched_select left_select right_select
+        left right)
+      (QExpr_Apply kind predicate matched_select left_select right_select
+        left' right').
+Proof.
+intros kind predicate matched_select left_select right_select
+  left left' right right' [_ Hleft] [_ Hright].
+split; [reflexivity|].
+intros env outcome; split; intro Heval; inversion Heval; subst.
+- apply EQuery_ApplyLeftError. transport_query_forward Hleft.
+- eapply EQuery_ApplyRows.
+  + transport_query_forward Hleft.
+  + eapply (proj1 (eval_apply_rows_query_global_congr Hright
+      env kind predicate matched_select left_select right_select
+      left_rows outcome)); eassumption.
+- apply EQuery_ApplyLeftError. transport_query_backward Hleft.
+- eapply EQuery_ApplyRows.
+  + transport_query_backward Hleft.
+  + eapply (proj2 (eval_apply_rows_query_global_congr Hright
+      env kind predicate matched_select left_select right_select
+      left_rows outcome)); eassumption.
 Qed.
 
 Lemma query_expr_project_global_typed_congr :
@@ -2019,6 +2159,93 @@ split.
       Hpredicate Hmatched Hleft Hright _ _ _ _ _)).
 Qed.
 
+Lemma eval_apply_rows_scalar_global_congr_forward :
+  forall left_predicate right_predicate
+      left_matched right_matched left_left right_left left_right right_right,
+    scalar_expr_global_outcome_equiv left_predicate right_predicate ->
+    scalar_select_list_global_outcome_equiv left_matched right_matched ->
+    scalar_select_list_global_outcome_equiv left_left right_left ->
+    scalar_select_list_global_outcome_equiv left_right right_right ->
+    forall env kind right_query left_rows outcome,
+      eval_apply_rows env kind left_predicate
+        left_matched left_left left_right right_query left_rows outcome ->
+      eval_apply_rows env kind right_predicate
+        right_matched right_left right_right right_query left_rows outcome.
+Proof.
+intros left_predicate right_predicate left_matched right_matched
+  left_left right_left left_right right_right Hpredicate Hmatched Hleft Hright
+  env kind right_query left_rows outcome Heval.
+induction Heval.
+- constructor.
+- now apply EApplyRows_RightError.
+- eapply EApplyRows_JoinError; [eassumption|].
+  now apply (proj1 (eval_join_bag_scalar_global_congr
+    Hpredicate Hmatched Hleft Hright _ _ _ _ _)).
+- eapply EApplyRows_Cons; [eassumption| |eassumption|].
+  + now apply (proj1 (eval_join_bag_scalar_global_congr
+      Hpredicate Hmatched Hleft Hright _ _ _ _ _)).
+  + exact (IHHeval Hpredicate Hmatched Hleft Hright).
+Qed.
+
+Lemma eval_apply_rows_scalar_global_congr :
+  forall left_predicate right_predicate
+      left_matched right_matched left_left right_left left_right right_right,
+    scalar_expr_global_outcome_equiv left_predicate right_predicate ->
+    scalar_select_list_global_outcome_equiv left_matched right_matched ->
+    scalar_select_list_global_outcome_equiv left_left right_left ->
+    scalar_select_list_global_outcome_equiv left_right right_right ->
+    forall env kind right_query left_rows outcome,
+      eval_apply_rows env kind left_predicate
+        left_matched left_left left_right right_query left_rows outcome <->
+      eval_apply_rows env kind right_predicate
+        right_matched right_left right_right right_query left_rows outcome.
+Proof.
+intros left_predicate right_predicate left_matched right_matched
+  left_left right_left left_right right_right Hpredicate Hmatched Hleft Hright
+  env kind right_query left_rows outcome; split; intro Heval.
+- eapply eval_apply_rows_scalar_global_congr_forward;
+    [exact Hpredicate|exact Hmatched|exact Hleft|exact Hright|exact Heval].
+- eapply eval_apply_rows_scalar_global_congr_forward; [| | | |exact Heval].
+  + now apply scalar_expr_global_outcome_equiv_sym.
+  + now apply scalar_select_list_global_outcome_equiv_sym.
+  + now apply scalar_select_list_global_outcome_equiv_sym.
+  + now apply scalar_select_list_global_outcome_equiv_sym.
+Qed.
+
+Lemma query_expr_apply_scalar_global_typed_congr :
+  forall kind left_predicate right_predicate
+      left_matched right_matched left_left right_left left_right right_right
+      left_query right_query,
+    scalar_expr_global_outcome_equiv left_predicate right_predicate ->
+    scalar_select_list_global_outcome_equiv left_matched right_matched ->
+    scalar_select_list_global_outcome_equiv left_left right_left ->
+    scalar_select_list_global_outcome_equiv left_right right_right ->
+    query_expr_global_typed_outcome_equiv
+      (QExpr_Apply kind left_predicate left_matched left_left left_right
+        left_query right_query)
+      (QExpr_Apply kind right_predicate right_matched right_left right_right
+        left_query right_query).
+Proof.
+intros kind left_predicate right_predicate left_matched right_matched
+  left_left right_left left_right right_right left_query right_query
+  Hpredicate Hmatched Hleft Hright.
+split.
+- cbn [query_expr_outputs]; destruct kind;
+    first [now apply scalar_select_list_global_outcome_equiv_outputs with
+      (left := left_matched) |
+      now apply scalar_select_list_global_outcome_equiv_outputs with
+        (left := left_left)].
+- intros env outcome; split; intro Heval; inversion Heval; subst.
+  + now apply EQuery_ApplyLeftError.
+  + eapply EQuery_ApplyRows; [eassumption|].
+    now apply (proj1 (eval_apply_rows_scalar_global_congr
+      Hpredicate Hmatched Hleft Hright _ _ _ _ _)).
+  + now apply EQuery_ApplyLeftError.
+  + eapply EQuery_ApplyRows; [eassumption|].
+    now apply (proj2 (eval_apply_rows_scalar_global_congr
+      Hpredicate Hmatched Hleft Hright _ _ _ _ _)).
+Qed.
+
 Theorem scalar_expr_context_global_congr :
   forall kind (context : scalar_expr_context kind) replacement replacement',
     query_expr_global_demand_equiv
@@ -2636,6 +2863,7 @@ induction context; cbn; intros replacement replacement' Hequiv;
     query_expr_natural_join_global_typed_congr,
     query_expr_cross_join_global_typed_congr,
     query_expr_join_global_typed_congr,
+    query_expr_apply_global_typed_congr,
     query_expr_project_global_typed_congr,
     query_expr_row_map_global_typed_congr,
     query_expr_filter_global_typed_congr,
@@ -2644,6 +2872,7 @@ induction context; cbn; intros replacement replacement' Hequiv;
     query_expr_filter_expression_global_typed_congr,
     query_expr_assert_expression_global_typed_congr,
     query_expr_join_scalar_global_typed_congr,
+    query_expr_apply_scalar_global_typed_congr,
     scalar_expr_context_global_congr,
     scalar_select_context_global_outcome_equiv,
     scalar_select_list_global_outcome_equiv_refl,
