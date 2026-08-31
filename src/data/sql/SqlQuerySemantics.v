@@ -124,6 +124,7 @@ Fixpoint query_expr_outputs
   | QExpr_Window _ _ _ items input =>
       query_expr_outputs input ++ map (@qwi_attribute T) items
   | QExpr_Filter _ input
+  | QExpr_Assert _ _ input
   | QExpr_Distinct input
   | QExpr_OrderBy _ input
   | QExpr_Offset _ input
@@ -1125,6 +1126,40 @@ Inductive eval_query_expr_outcome
         eval_query_expr_outcome env input (SqlSuccess input_rows) ->
         eval_filter_rows_outcome env formula input_rows outcome ->
         eval_query_expr_outcome env (QExpr_Filter formula input) outcome
+  | EQuery_AssertChildError :
+      forall assertion_error formula input error,
+        eval_query_expr_outcome env input (SqlError error) ->
+        eval_query_expr_outcome env
+          (QExpr_Assert assertion_error formula input) (SqlError error)
+  | EQuery_AssertPredicateError :
+      forall assertion_error formula input input_rows row error,
+        eval_query_expr_outcome env input (SqlSuccess input_rows) ->
+        In row input_rows ->
+        eval_scalar_boolean_expr_outcome (env_t T env row) formula
+          (SqlError error) ->
+        eval_query_expr_outcome env
+          (QExpr_Assert assertion_error formula input) (SqlError error)
+  | EQuery_AssertViolation :
+      forall assertion_error formula input input_rows row truth,
+        eval_query_expr_outcome env input (SqlSuccess input_rows) ->
+        In row input_rows ->
+        eval_scalar_boolean_expr_outcome (env_t T env row) formula
+          (SqlSuccess truth) ->
+        Bool.is_true (B T) truth = false ->
+        eval_query_expr_outcome env
+          (QExpr_Assert assertion_error formula input)
+          (SqlError assertion_error)
+  | EQuery_AssertSuccess :
+      forall assertion_error formula input input_rows,
+        eval_query_expr_outcome env input (SqlSuccess input_rows) ->
+        (forall row, In row input_rows ->
+          exists truth,
+            eval_scalar_boolean_expr_outcome (env_t T env row) formula
+              (SqlSuccess truth) /\
+            Bool.is_true (B T) truth = true) ->
+        eval_query_expr_outcome env
+          (QExpr_Assert assertion_error formula input)
+          (SqlSuccess input_rows)
   | EQuery_GroupChildError :
       forall select_list group_terms having input error,
         eval_query_expr_outcome env input (SqlError error) ->

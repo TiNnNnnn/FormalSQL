@@ -715,6 +715,60 @@ intros env formula input output; split.
   + exact Hfilter.
 Qed.
 
+Lemma eval_query_expr_assert_success_iff :
+  forall env assertion_error formula input output,
+    eval_query_expr env
+      (QExpr_Assert assertion_error formula input) (SqlSuccess output) <->
+    eval_query_expr env input (SqlSuccess output) /\
+    (forall row, In row output ->
+      exists truth,
+        @eval_scalar_boolean_expr_outcome T relname basesort instance unknown
+          symbol_runtime_error aggregate_runtime_error value_is_null
+          boolean_schedule (env_t T env row) formula (SqlSuccess truth) /\
+        Bool.is_true (B T) truth = true).
+Proof.
+intros env assertion_error formula input output; split.
+- intro Heval; inversion Heval; subst; now split.
+- intros [Hinput Hall].
+  now apply EQuery_AssertSuccess with (input_rows := output).
+Qed.
+
+Lemma eval_query_expr_assert_error_iff :
+  forall env assertion_error formula input error,
+    eval_query_expr env
+      (QExpr_Assert assertion_error formula input) (SqlError error) <->
+    eval_query_expr env input (SqlError error) \/
+    exists input_rows row,
+      eval_query_expr env input (SqlSuccess input_rows) /\
+      In row input_rows /\
+      (@eval_scalar_boolean_expr_outcome T relname basesort instance unknown
+        symbol_runtime_error aggregate_runtime_error value_is_null
+        boolean_schedule (env_t T env row) formula (SqlError error) \/
+       assertion_error = error /\
+       exists truth,
+         @eval_scalar_boolean_expr_outcome T relname basesort instance unknown
+           symbol_runtime_error aggregate_runtime_error value_is_null
+           boolean_schedule (env_t T env row) formula (SqlSuccess truth) /\
+         Bool.is_true (B T) truth = false).
+Proof.
+intros env assertion_error formula input error; split.
+- intro Heval; inversion Heval; subst.
+  + now left.
+  + right; exists input_rows, row; repeat split; try assumption.
+    now left.
+  + right; exists input_rows, row; repeat split; try assumption.
+    right; split; [reflexivity|].
+    now exists truth.
+- intros [Hchild | [input_rows [row [Hinput [Hin Hlocal]]]]].
+  + now apply EQuery_AssertChildError.
+  + destruct Hlocal as [Hpredicate | [Herror [truth [Htruth Hfalse]]]].
+    * now apply EQuery_AssertPredicateError with
+        (input_rows := input_rows) (row := row).
+    * subst error.
+      now apply EQuery_AssertViolation with
+        (input_rows := input_rows) (row := row) (truth := truth).
+Qed.
+
 Theorem query_project_preserves_concrete_permutation_closed :
   forall env select_list input,
     ConcretePermutationClosed T

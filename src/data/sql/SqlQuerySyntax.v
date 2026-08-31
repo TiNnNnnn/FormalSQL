@@ -169,6 +169,13 @@ Inductive query_expr : Type :=
       (tuple T -> sql_outcome (tuple T)) -> query_expr -> query_expr
   | QExpr_Filter :
       scalar_expr ScalarResultBoolean -> query_expr -> query_expr
+  (** A runtime assertion preserves its child's successful rows exactly.  Its
+      Boolean predicate is evaluated for every row: only TRUE passes, while
+      FALSE or UNKNOWN raises the designated error.  Child and predicate
+      evaluation errors are propagated unchanged. *)
+  | QExpr_Assert :
+      sql_runtime_error -> scalar_expr ScalarResultBoolean ->
+      query_expr -> query_expr
   (** A grouped SELECT evaluates its SELECT and HAVING expressions
       once per logical group under the group environment, so aggregate leaves
       observe the complete group rather than one input row. *)
@@ -319,6 +326,9 @@ Fixpoint query_expr_contains_analysis_error
   | QExpr_Filter expression input =>
       scalar_expr_contains_analysis_error expression ||
       query_expr_contains_analysis_error input
+  | QExpr_Assert _ expression input =>
+      scalar_expr_contains_analysis_error expression ||
+      query_expr_contains_analysis_error input
   | QExpr_Group select_list group_keys having input =>
       existsb
         (fun item => scalar_expr_contains_analysis_error (fst item))
@@ -403,6 +413,9 @@ Fixpoint query_expr_boolean_sites
   | QExpr_Offset _ input
   | QExpr_Fetch _ input => query_expr_boolean_sites input
   | QExpr_Filter expression input =>
+      scalar_expr_boolean_sites expression ++
+        query_expr_boolean_sites input
+  | QExpr_Assert _ expression input =>
       scalar_expr_boolean_sites expression ++
         query_expr_boolean_sites input
   | QExpr_Group select_list group_keys having input =>
@@ -605,6 +618,9 @@ Fixpoint query_expr_table_references
   | QExpr_Filter expression input =>
       scalar_expr_table_references expression ++
         query_expr_table_references input
+  | QExpr_Assert _ expression input =>
+      scalar_expr_table_references expression ++
+        query_expr_table_references input
   | QExpr_Group select_list group_keys having input =>
       flat_map (fun item => scalar_expr_table_references (fst item))
         select_list ++
@@ -710,7 +726,8 @@ Definition query_expr_order_behavior (q : query_expr) : query_order_behavior :=
   | QExpr_Distinct _ => BagReset
   | QExpr_Project _ _
   | QExpr_RowMap _ _ _
-  | QExpr_Filter _ _ => OrderPreserving
+  | QExpr_Filter _ _
+  | QExpr_Assert _ _ _ => OrderPreserving
   | QExpr_OrderBy _ _ => OrderEstablishing
   | QExpr_Offset _ _
   | QExpr_Fetch _ _ => OrderConsuming
@@ -728,7 +745,7 @@ Fixpoint query_expr_permutation_closure_certified
   match q with
   | QExpr_RowMap _ _ input =>
       query_expr_permutation_closure_certified input
-  | QExpr_Project _ _ | QExpr_Filter _ _ => false
+  | QExpr_Project _ _ | QExpr_Filter _ _ | QExpr_Assert _ _ _ => false
   | _ =>
       match query_expr_order_behavior q with
       | BagReset => true
@@ -748,6 +765,7 @@ Arguments QExpr_Join {T relname} _ _ _ _ _ _ _.
 Arguments QExpr_Project {T relname} _ _.
 Arguments QExpr_RowMap {T relname} _ _ _.
 Arguments QExpr_Filter {T relname} _ _.
+Arguments QExpr_Assert {T relname} _ _ _.
 Arguments QExpr_Group {T relname} _ _ _ _.
 Arguments QExpr_GroupingSets {T relname} _ _.
 Arguments QExpr_Rank {T relname} _ _ _ _ _ _.

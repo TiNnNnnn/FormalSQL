@@ -587,6 +587,12 @@ Inductive query_expr_context : Type :=
       query_expr_context -> query_expr_context
   | QCtx_FilterExpression : scalar_expr_context ScalarResultBoolean ->
       query_expr T relname -> query_expr_context
+  | QCtx_AssertInput : sql_runtime_error ->
+      scalar_expr T relname ScalarResultBoolean -> query_expr_context ->
+      query_expr_context
+  | QCtx_AssertExpression : sql_runtime_error ->
+      scalar_expr_context ScalarResultBoolean -> query_expr T relname ->
+      query_expr_context
   | QCtx_GroupInput : @query_select_list T relname ->
       list (scalar_expr T relname ScalarResultValue) ->
       scalar_expr T relname ScalarResultBoolean -> query_expr_context ->
@@ -636,7 +642,8 @@ Fixpoint query_expr_context_demand
   | QCtx_JoinLeft _ _ _ _ _ child _
   | QCtx_JoinRight _ _ _ _ _ _ child
   | QCtx_Project _ child | QCtx_RowMap _ _ child
-  | QCtx_FilterInput _ child | QCtx_GroupInput _ _ _ child
+  | QCtx_FilterInput _ child | QCtx_AssertInput _ _ child
+  | QCtx_GroupInput _ _ _ child
   | QCtx_GroupingSets _ child | QCtx_Rank _ _ _ _ _ child
   | QCtx_Window _ _ _ _ child | QCtx_Distinct child
   | QCtx_OrderBy _ child | QCtx_Offset _ child | QCtx_Fetch _ child =>
@@ -651,6 +658,7 @@ Fixpoint query_expr_context_demand
   | QCtx_GroupingSetsSelect _ child _ _ _ =>
       scalar_select_context_demand child
   | QCtx_FilterExpression child _
+  | QCtx_AssertExpression _ child _
   | QCtx_GroupHaving _ _ child _ => scalar_expr_context_demand child
   | QCtx_GroupKey _ child _ _
   | QCtx_GroupingSetsKey _ _ child _ _ =>
@@ -711,6 +719,12 @@ Fixpoint plug_query_expr_context
       QExpr_Filter expression (plug_query_expr_context child replacement)
   | QCtx_FilterExpression expression input =>
       QExpr_Filter (plug_scalar_expr_context expression replacement) input
+  | QCtx_AssertInput error expression child =>
+      QExpr_Assert error expression
+        (plug_query_expr_context child replacement)
+  | QCtx_AssertExpression error expression input =>
+      QExpr_Assert error
+        (plug_scalar_expr_context expression replacement) input
   | QCtx_GroupInput select_list group_keys having child =>
       QExpr_Group select_list group_keys having
         (plug_query_expr_context child replacement)
@@ -1346,6 +1360,32 @@ intros env outcome; split; intro Heval; inversion Heval; subst.
   + eassumption.
 Qed.
 
+Lemma query_expr_assert_global_typed_congr :
+  forall error expression input input',
+    query_expr_global_typed_outcome_equiv input input' ->
+    query_expr_global_typed_outcome_equiv
+      (QExpr_Assert error expression input)
+      (QExpr_Assert error expression input').
+Proof.
+intros error expression input input' [Houtputs Hinput].
+split; [exact Houtputs|].
+intros env outcome; split; intro Heval; inversion Heval; subst.
+- apply EQuery_AssertChildError. transport_query_forward Hinput.
+- eapply EQuery_AssertPredicateError; [|eassumption|eassumption].
+  transport_query_forward Hinput.
+- eapply EQuery_AssertViolation; [|eassumption|eassumption|eassumption].
+  transport_query_forward Hinput.
+- eapply EQuery_AssertSuccess; [|eassumption].
+  transport_query_forward Hinput.
+- apply EQuery_AssertChildError. transport_query_backward Hinput.
+- eapply EQuery_AssertPredicateError; [|eassumption|eassumption].
+  transport_query_backward Hinput.
+- eapply EQuery_AssertViolation; [|eassumption|eassumption|eassumption].
+  transport_query_backward Hinput.
+- eapply EQuery_AssertSuccess; [|eassumption].
+  transport_query_backward Hinput.
+Qed.
+
 Lemma query_expr_group_global_typed_congr :
   forall select_list group_keys having input input',
     query_expr_global_typed_outcome_equiv input input' ->
@@ -1651,6 +1691,60 @@ intros env outcome; split; intro Heval; inversion Heval; subst.
 - eapply EQuery_FilterRows; [eassumption|].
   now apply (proj2 (eval_filter_rows_expression_global_congr
     Hexpression env input_rows outcome)).
+Qed.
+
+Lemma query_assert_all_true_expression_global_congr :
+  forall left_expression right_expression,
+    scalar_expr_global_outcome_equiv left_expression right_expression ->
+    forall env rows,
+      (forall row, In row rows ->
+        exists truth,
+          eval_scalar_boolean (env_t T env row) left_expression
+            (SqlSuccess truth) /\
+          Bool.is_true (B T) truth = true) <->
+      (forall row, In row rows ->
+        exists truth,
+          eval_scalar_boolean (env_t T env row) right_expression
+            (SqlSuccess truth) /\
+          Bool.is_true (B T) truth = true).
+Proof.
+intros left_expression right_expression Hexpression env rows; split.
+- intros Hall row Hin.
+  destruct (Hall row Hin) as [truth [Heval Htrue]].
+  exists truth; split; [|exact Htrue].
+  now apply (proj1 (Hexpression _ _)).
+- intros Hall row Hin.
+  destruct (Hall row Hin) as [truth [Heval Htrue]].
+  exists truth; split; [|exact Htrue].
+  now apply (proj2 (Hexpression _ _)).
+Qed.
+
+Lemma query_expr_assert_expression_global_typed_congr :
+  forall error left_expression right_expression input,
+    scalar_expr_global_outcome_equiv left_expression right_expression ->
+    query_expr_global_typed_outcome_equiv
+      (QExpr_Assert error left_expression input)
+      (QExpr_Assert error right_expression input).
+Proof.
+intros error left_expression right_expression input Hexpression; split;
+  [reflexivity|].
+intros env outcome; split; intro Heval; inversion Heval; subst.
+- now apply EQuery_AssertChildError.
+- eapply EQuery_AssertPredicateError; [eassumption|eassumption|].
+  now apply (proj1 (Hexpression _ _)).
+- eapply EQuery_AssertViolation; [eassumption|eassumption| |eassumption].
+  now apply (proj1 (Hexpression _ _)).
+- eapply EQuery_AssertSuccess; [eassumption|].
+  eapply (proj1 (query_assert_all_true_expression_global_congr
+    Hexpression _ _)); eassumption.
+- now apply EQuery_AssertChildError.
+- eapply EQuery_AssertPredicateError; [eassumption|eassumption|].
+  now apply (proj2 (Hexpression _ _)).
+- eapply EQuery_AssertViolation; [eassumption|eassumption| |eassumption].
+  now apply (proj2 (Hexpression _ _)).
+- eapply EQuery_AssertSuccess; [eassumption|].
+  eapply (proj2 (query_assert_all_true_expression_global_congr
+    Hexpression _ _)); eassumption.
 Qed.
 
 Lemma eval_join_row_conditions_expression_global_congr_forward :
@@ -2545,8 +2639,10 @@ induction context; cbn; intros replacement replacement' Hequiv;
     query_expr_project_global_typed_congr,
     query_expr_row_map_global_typed_congr,
     query_expr_filter_global_typed_congr,
+    query_expr_assert_global_typed_congr,
     query_expr_project_select_global_typed_congr,
     query_expr_filter_expression_global_typed_congr,
+    query_expr_assert_expression_global_typed_congr,
     query_expr_join_scalar_global_typed_congr,
     scalar_expr_context_global_congr,
     scalar_select_context_global_outcome_equiv,

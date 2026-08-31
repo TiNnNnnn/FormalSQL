@@ -305,6 +305,9 @@ Fixpoint query_expr_admissible
   | QExpr_Filter expression input =>
       query_expr_admissible input /\
       scalar_expr_admissible ScalarPhaseWhere expression
+  | QExpr_Assert _ expression input =>
+      query_expr_admissible input /\
+      scalar_expr_admissible ScalarPhaseWhere expression
   | QExpr_Group select_list group_keys having input =>
       query_expr_admissible input /\
       query_output_attributes_unique (scalar_select_outputs select_list) /\

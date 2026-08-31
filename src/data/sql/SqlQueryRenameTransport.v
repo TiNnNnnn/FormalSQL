@@ -1201,6 +1201,34 @@ Definition query_filter_local
     symbol_runtime_error aggregate_runtime_error value_is_null boolean_schedule
     env expression rows outcome.
 
+(** Assertion-local outcomes are kept as a relation because scalar
+    subqueries and Boolean schedules may expose more than one exact result.
+    The enclosing unary lift remains responsible for child errors. *)
+Inductive query_assert_local
+    (env : Env.env T) (assertion_error : sql_runtime_error)
+    (expression : scalar_expr T relname ScalarResultBoolean)
+    (rows : list tuple) : sql_outcome (list tuple) -> Prop :=
+  | QueryAssertLocalPredicateError :
+      forall row error,
+        In row rows ->
+        eval_scalar_boolean (env_t T env row) expression (SqlError error) ->
+        query_assert_local env assertion_error expression rows (SqlError error)
+  | QueryAssertLocalViolation :
+      forall row truth,
+        In row rows ->
+        eval_scalar_boolean (env_t T env row) expression (SqlSuccess truth) ->
+        Bool.is_true (B T) truth = false ->
+        query_assert_local env assertion_error expression rows
+          (SqlError assertion_error)
+  | QueryAssertLocalSuccess :
+      (forall row, In row rows ->
+        exists truth,
+          eval_scalar_boolean (env_t T env row) expression
+            (SqlSuccess truth) /\
+          Bool.is_true (B T) truth = true) ->
+      query_assert_local env assertion_error expression rows
+        (SqlSuccess rows).
+
 Definition query_group_local
     (env : Env.env T) (select_list : @query_select_list T relname)
     (group_keys : list (scalar_expr T relname ScalarResultValue))
@@ -1653,6 +1681,31 @@ intros env expression input outcome; split; intro Heval.
 - inversion Heval; subst.
   + now apply EQuery_FilterChildError.
   + now apply EQuery_FilterRows with (input_rows := rows).
+Qed.
+
+Lemma eval_query_assert_unary_lift_iff :
+  forall env assertion_error expression input outcome,
+    eval_query env (QExpr_Assert assertion_error expression input) outcome <->
+    query_unary_outcome_lift (eval_query env input)
+      (query_assert_local env assertion_error expression) outcome.
+Proof.
+intros env assertion_error expression input outcome; split; intro Heval.
+- inversion Heval; subst.
+  + now apply QueryUnaryLiftChildError.
+  + eapply QueryUnaryLiftLocal; [eassumption|].
+    now apply QueryAssertLocalPredicateError with (row := row).
+  + eapply QueryUnaryLiftLocal; [eassumption|].
+    now apply QueryAssertLocalViolation with (row := row) (truth := truth).
+  + eapply QueryUnaryLiftLocal; [eassumption|].
+    now apply QueryAssertLocalSuccess.
+- inversion Heval; subst.
+  + now apply EQuery_AssertChildError.
+  + inversion H0; subst.
+    * now apply EQuery_AssertPredicateError with
+        (input_rows := rows) (row := row).
+    * now apply EQuery_AssertViolation with
+        (input_rows := rows) (row := row) (truth := truth).
+    * now apply EQuery_AssertSuccess with (input_rows := rows).
 Qed.
 
 Lemma eval_query_group_unary_lift_iff :
@@ -2146,6 +2199,39 @@ eapply query_unary_constructor_rename_transport with
   (left_local := fun env => query_filter_local env left_formula)
   (right_local := fun env => query_filter_local env right_formula);
   try eassumption; intros env outcome; apply eval_query_filter_unary_lift_iff.
+Qed.
+
+(** Runtime assertions transport like filters but retain the designated error
+    as part of the operator identity.  Exact scalar compatibility prevents a
+    renamed predicate from changing TRUE/FALSE/UNKNOWN or predicate errors;
+    the local scheduler premise proves row-wise transport. *)
+Theorem QExpr_Assert_rename_transport :
+  forall environment_relation rho assertion_error
+      left_formula right_formula input input',
+    query_rename_schema_compatible rho
+      (QExpr_Assert assertion_error left_formula input)
+      (QExpr_Assert assertion_error right_formula input') ->
+    query_rename_transport_under environment_relation rho input input' ->
+    query_scalar_expr_outcome_rename_compatible
+      (query_row_environment_rename environment_relation rho)
+      left_formula right_formula ->
+    query_unary_local_rename_compatible environment_relation rho
+      (fun env => query_assert_local env assertion_error left_formula)
+      (fun env => query_assert_local env assertion_error right_formula) ->
+    query_rename_transport_under environment_relation rho
+      (QExpr_Assert assertion_error left_formula input)
+      (QExpr_Assert assertion_error right_formula input').
+Proof.
+intros environment_relation rho assertion_error left_formula right_formula
+  input input' Hschema Hinput _ Hlocal.
+eapply query_unary_constructor_rename_transport with
+  (child := input) (child' := input')
+  (left_local := fun env =>
+    query_assert_local env assertion_error left_formula)
+  (right_local := fun env =>
+    query_assert_local env assertion_error right_formula);
+  try eassumption;
+  intros env outcome; apply eval_query_assert_unary_lift_iff.
 Qed.
 
 (** GROUP transports projection aliases, group keys, and bags through its local
