@@ -1,4 +1,4 @@
-From Stdlib Require Import List Arith.
+From Stdlib Require Import List Arith Lia.
 Require Import SqlOutcome.
 
 Set Implicit Arguments.
@@ -52,6 +52,48 @@ Fixpoint sql_trace_drop {A} (count : nat) (source : sql_execution_trace A) :=
   | S remaining, SqlTraceRow _ rest => sql_trace_drop remaining rest
   | _, _ => source
   end.
+
+(** An upper-cardinality assertion is not LIMIT: it pulls the next row and
+    fails if one exists. Upstream errors before that row remain observable. *)
+Fixpoint sql_trace_assert_bound {A} (error : sql_runtime_error) (remaining : nat)
+    (source : sql_execution_trace A) {struct source} : sql_execution_trace A :=
+  match source with
+  | SqlTraceEnd => SqlTraceEnd
+  | SqlTraceError upstream => SqlTraceError upstream
+  | SqlTraceRow row rest =>
+      match remaining with
+      | O => SqlTraceError error
+      | S next => SqlTraceRow row (sql_trace_assert_bound error next rest)
+      end
+  end.
+
+(** Ordinals over one actual input stream. This pure helper does not assume
+    SQL ROW_NUMBER overflow is impossible, or implement partitions or sorts. *)
+Fixpoint sql_trace_index {A} (start : nat) (source : sql_execution_trace A)
+    : sql_execution_trace (nat * A) :=
+  match source with
+  | SqlTraceEnd => SqlTraceEnd
+  | SqlTraceError error => SqlTraceError error
+  | SqlTraceRow row rest => SqlTraceRow (start, row) (sql_trace_index (S start) rest)
+  end.
+
+Lemma sql_trace_index_assert_bound : forall A (source : sql_execution_trace A) start bound error,
+  sql_trace_bind (sql_trace_index start source)
+    (fun indexed => if Nat.ltb (fst indexed) (start + bound)
+      then SqlTraceRow (snd indexed) SqlTraceEnd else SqlTraceError error) =
+  sql_trace_assert_bound error bound source.
+Proof.
+intros A source; induction source as [|row rest IH|upstream]; intros start bound error;
+  [reflexivity| |reflexivity].
+destruct bound as [|bound].
+- cbn [sql_trace_index sql_trace_bind sql_trace_assert_bound fst snd].
+  rewrite Nat.add_0_r, Nat.ltb_irrefl; reflexivity.
+- cbn [sql_trace_index sql_trace_bind sql_trace_assert_bound fst snd].
+  assert (Hless : Nat.ltb start (start + S bound) = true) by (apply Nat.ltb_lt; lia).
+  rewrite Hless; cbn [sql_trace_append].
+  replace (start + S bound) with (S start + bound) by lia.
+  now rewrite IH.
+Qed.
 
 (** Observe completion, as opposed to a prefix. A reached error is never
     converted into a successful partial result. Blocking operators must demand

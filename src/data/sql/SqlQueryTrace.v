@@ -44,6 +44,34 @@ Definition query_project_trace_step env select row outcome :=
 Definition eval_filter_trace env predicate := sql_trace_rows (query_filter_trace_step env predicate).
 Definition eval_project_trace env select := sql_trace_rows (query_project_trace_step env select).
 
+(** Assertions preserve TRUE rows; FALSE and UNKNOWN both violate the
+    assertion. A predicate error keeps its own identity. As with Filter, the
+    first demanded failure stops before any later row or upstream error.
+    This is the existing QExpr_Assert contract, not SQL CHECK's acceptance of
+    UNKNOWN; a backend must justify that distinction before reusing it. *)
+Definition query_assert_trace_step env assertion_error predicate row outcome :=
+  exists truth,
+    scalar (env_t T env row) predicate truth /\
+    outcome = match truth with
+      | SqlError error => SqlError error
+      | SqlSuccess value => if Bool.is_true (Tuple.B T) value
+          then SqlSuccess (row :: nil) else SqlError assertion_error
+      end.
+
+Definition eval_assert_trace env assertion_error predicate :=
+  sql_trace_rows (query_assert_trace_step env assertion_error predicate).
+
+Lemma assert_trace_forall : forall env assertion_error predicate (P : Tuple.tuple T -> Prop) source target,
+  eval_assert_trace env assertion_error predicate source target ->
+  sql_trace_forall P source -> sql_trace_forall P target.
+Proof.
+intros env assertion_error predicate P source target Htrace Hsource.
+eapply sql_trace_rows_forall; [|exact Htrace|exact Hsource].
+intros row outputs Hrow [truth [Htruth Heq]].
+destruct truth; [destruct (Bool.is_true (Tuple.B T) b)|];
+  inversion Heq; subst; repeat constructor; assumption.
+Qed.
+
 (** Observers of an actual demanded row stream. A scalar subquery must pull a
     second row to distinguish one result from a cardinality violation, but
     must not pull a third. EXISTS stops at the first produced row. Its stream
@@ -222,6 +250,11 @@ Inductive eval_query_stream_trace : Env.env T ->
       eval_query_stream_trace env input source ->
       eval_project_trace env select source target ->
       eval_query_stream_trace env (QExpr_Project select input) target
+  | EQueryStream_Assert : forall env assertion_error predicate input source target,
+      scalar_expr_contains_analysis_error predicate = false ->
+      eval_query_stream_trace env input source ->
+      eval_assert_trace env assertion_error predicate source target ->
+      eval_query_stream_trace env (QExpr_Assert assertion_error predicate input) target
   | EQueryStream_NestedLoopJoin : forall env predicate select left_select right_select left right source target,
       query_expr_contains_analysis_error
         (QExpr_Join QueryJoinInner predicate select left_select right_select left right) = false ->
@@ -265,6 +298,7 @@ Proof.
 intros env query trace H; induction H; simpl in *; try assumption.
 - eapply filter_trace_forall; eassumption.
 - eapply project_trace_schema; eassumption.
+- eapply assert_trace_forall; eassumption.
 - eapply sql_trace_flat_map_forall with (P := fun _ => True); [|eassumption|apply sql_trace_forall_true].
   intros row child _ [inner [_ Hrow]]; eapply inner_join_trace_row_schema; exact Hrow.
 - eapply sql_trace_flat_map_forall with (P := fun _ => True); [|eassumption|apply sql_trace_forall_true].
