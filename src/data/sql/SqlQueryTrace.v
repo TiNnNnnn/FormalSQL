@@ -1,0 +1,127 @@
+From Stdlib Require Import List.
+Require Import FiniteSet FiniteBag FiniteCollection FTuples Env Bool3
+  SqlOutcome SqlExecutionTrace SqlQuerySyntax SqlQuerySemantics.
+
+Set Implicit Arguments.
+
+(** Streaming row adapters over an actual child trace, not a trace reconstructed
+    from its completed outcome. Reuse native scalar semantics, with one fixed
+    Boolean schedule and the actual row-extended correlated environment.
+    These adapters do not choose a physical implementation for a logical query,
+    discharge admissibility, or change the public query evaluator. *)
+Section Rows.
+Context (T : Tuple.Rcd) (relname : Type).
+Variable basesort : relname -> Fset.set (Tuple.A T).
+Variable instance : relname -> Febag.bag (Fecol.CBag (Tuple.CTuple T)).
+Variable unknown : Bool.b (Tuple.B T).
+Variable symbol_runtime_error : Tuple.scalar_operator T ->
+  list (option sql_runtime_error * Tuple.value T) -> option sql_runtime_error.
+Variable aggregate_runtime_error : Tuple.aggregate T ->
+  list (option sql_runtime_error * Tuple.value T) -> option sql_runtime_error.
+Variable value_is_null : Tuple.value T -> bool.
+Variable schedule : boolean_site -> boolean_evaluation_order.
+
+Local Abbreviation scalar := (@eval_scalar_boolean_expr_outcome T relname
+  basesort instance unknown symbol_runtime_error aggregate_runtime_error value_is_null schedule).
+Local Abbreviation values := (@eval_scalar_values_outcome T relname
+  basesort instance unknown symbol_runtime_error aggregate_runtime_error value_is_null schedule).
+Local Abbreviation filter_rows := (@eval_filter_rows_outcome T relname
+  basesort instance unknown symbol_runtime_error aggregate_runtime_error value_is_null schedule).
+Local Abbreviation project_rows := (@eval_project_rows_outcome T relname
+  basesort instance unknown symbol_runtime_error aggregate_runtime_error value_is_null schedule).
+
+Definition query_filter_trace_step env predicate row outcome :=
+  exists truth,
+    scalar (env_t T env row) predicate truth /\
+    outcome = sql_outcome_map
+      (fun truth => if Bool.is_true (Tuple.B T) truth then row :: nil else nil) truth.
+
+Definition query_project_trace_step env select row outcome :=
+  exists fields,
+    values (env_t T env row) (map fst select) fields /\
+    outcome = sql_outcome_map (fun fields => project_row select fields :: nil) fields.
+
+Definition eval_filter_trace env predicate := sql_trace_rows (query_filter_trace_step env predicate).
+Definition eval_project_trace env select := sql_trace_rows (query_project_trace_step env select).
+
+(** On already produced input rows, completion agrees with the existing native
+    row evaluator. This does not erase prefixes from an upstream child error. *)
+Lemma project_trace_complete : forall env select rows trace,
+  eval_project_trace env select (sql_trace_of_outcome (SqlSuccess rows)) trace ->
+  project_rows env select rows (sql_trace_finish trace).
+Proof.
+intros env select rows; induction rows as [|row rest IH]; intros trace Htrace.
+- inversion Htrace; subst; constructor.
+- inversion Htrace as [| |? ? error Hstep|? ? outputs tail Hstep Htail]; subst.
+  + destruct Hstep as [fields [Hfields Heq]].
+    destruct fields; inversion Heq; subst.
+    now apply EProjectRows_HeadError.
+  + destruct Hstep as [fields [Hfields Heq]].
+    destruct fields; inversion Heq; subst.
+    simpl; eapply EProjectRows_Cons; [exact Hfields|now apply IH].
+Qed.
+
+Lemma project_rows_trace : forall env select rows outcome,
+  project_rows env select rows outcome ->
+  exists trace, eval_project_trace env select (sql_trace_of_outcome (SqlSuccess rows)) trace /\
+    sql_trace_finish trace = outcome.
+Proof.
+intros env select rows; induction rows as [|row rest IH]; intros outcome Hrows.
+- inversion Hrows; subst; exists SqlTraceEnd; split; [constructor|reflexivity].
+- inversion Hrows as [|? ? ? error Hfields|? ? ? fields tail Hfields Htail]; subst.
+  + exists (SqlTraceError error); split; [|reflexivity].
+    apply ETraceRows_RowError; exists (SqlError error); split; [assumption|reflexivity].
+  + destruct (IH tail Htail) as [trace [Htrace Heq]].
+    exists (SqlTraceRow (project_row select fields) trace); split.
+    * change (sql_trace_rows (query_project_trace_step env select)
+        (SqlTraceRow row (sql_trace_of_outcome (SqlSuccess rest)))
+        (sql_trace_append (sql_trace_of_outcome (SqlSuccess (project_row select fields :: nil))) trace)).
+      eapply ETraceRows_Cons; [|exact Htrace].
+      exists (SqlSuccess fields); split; [assumption|reflexivity].
+    * simpl; rewrite Heq; reflexivity.
+Qed.
+
+Lemma filter_trace_complete : forall env predicate rows trace,
+  eval_filter_trace env predicate (sql_trace_of_outcome (SqlSuccess rows)) trace ->
+  filter_rows env predicate rows (sql_trace_finish trace).
+Proof.
+intros env predicate rows; induction rows as [|row rest IH]; intros trace Htrace.
+- inversion Htrace; subst; constructor.
+- inversion Htrace as [| |? ? error Hstep|? ? outputs tail Hstep Htail]; subst.
+  + destruct Hstep as [truth [Htruth Heq]].
+    destruct truth; inversion Heq; subst.
+    now apply EFilterRows_HeadError.
+  + destruct Hstep as [truth [Htruth Heq]].
+    destruct truth as [truth|error]; inversion Heq; subst.
+    rewrite sql_trace_finish_prefix.
+    replace (match sql_trace_finish tail with
+      | SqlSuccess suffix => SqlSuccess ((if Bool.is_true (Tuple.B T) truth then row :: nil else nil) ++ suffix)
+      | SqlError error => SqlError error end)
+      with (filter_cons_outcome T truth row (sql_trace_finish tail))
+      by (destruct (sql_trace_finish tail); unfold filter_cons_outcome;
+          destruct (Bool.is_true (Tuple.B T) truth); reflexivity).
+    eapply EFilterRows_Cons; [exact Htruth|now apply IH].
+Qed.
+
+Lemma filter_rows_trace : forall env predicate rows outcome,
+  filter_rows env predicate rows outcome ->
+  exists trace, eval_filter_trace env predicate (sql_trace_of_outcome (SqlSuccess rows)) trace /\
+    sql_trace_finish trace = outcome.
+Proof.
+intros env predicate rows; induction rows as [|row rest IH]; intros outcome Hrows.
+- inversion Hrows; subst; exists SqlTraceEnd; split; [constructor|reflexivity].
+- inversion Hrows as [|? ? ? error Htruth|? ? ? truth tail Htruth Htail]; subst.
+  + exists (SqlTraceError error); split; [|reflexivity].
+    apply ETraceRows_RowError; exists (SqlError error); split; [assumption|reflexivity].
+  + destruct (IH tail Htail) as [trace [Htrace Heq]].
+    exists (sql_trace_append (sql_trace_of_outcome (SqlSuccess
+      (if Bool.is_true (Tuple.B T) truth then row :: nil else nil))) trace); split.
+    * eapply ETraceRows_Cons; [|exact Htrace].
+      exists (SqlSuccess truth); split; [assumption|reflexivity].
+    * rewrite sql_trace_finish_prefix.
+      unfold SqlQuerySemantics.tuple.
+      rewrite Heq.
+      unfold filter_cons_outcome; destruct tail; destruct (Bool.is_true (Tuple.B T) truth); reflexivity.
+Qed.
+
+End Rows.

@@ -46,6 +46,13 @@ Fixpoint sql_trace_take {A} (count : nat) (source : sql_execution_trace A) :=
       end
   end.
 
+Fixpoint sql_trace_drop {A} (count : nat) (source : sql_execution_trace A) :=
+  match count, source with
+  | O, _ => source
+  | S remaining, SqlTraceRow _ rest => sql_trace_drop remaining rest
+  | _, _ => source
+  end.
+
 (** Observe completion, as opposed to a prefix. A reached error is never
     converted into a successful partial result. Blocking operators must demand
     completion before yielding; they cannot be interpreted as streaming bind. *)
@@ -110,4 +117,58 @@ Proof.
 intros A outer; induction outer; intros inner source; [reflexivity|].
 destruct inner; [reflexivity|].
 destruct source; simpl; try reflexivity; now rewrite IHouter.
+Qed.
+
+(** Atomic per-row operations may fail or emit zero/more rows. Keep their
+    interpretation relational: native scalar evaluation is not assumed total
+    or deterministic. A row error needs no evaluation of the remaining input.
+    This is not a streaming implementation of a dependent relational input;
+    such an input can itself produce a prefix before failing. *)
+Inductive sql_trace_rows {A B}
+    (step : A -> sql_outcome (list B) -> Prop) :
+    sql_execution_trace A -> sql_execution_trace B -> Prop :=
+  | ETraceRows_End : sql_trace_rows step SqlTraceEnd SqlTraceEnd
+  | ETraceRows_InputError : forall error,
+      sql_trace_rows step (SqlTraceError error) (SqlTraceError error)
+  | ETraceRows_RowError : forall row rest error,
+      step row (SqlError error) ->
+      sql_trace_rows step (SqlTraceRow row rest) (SqlTraceError error)
+  | ETraceRows_Cons : forall row rest outputs tail,
+      step row (SqlSuccess outputs) ->
+      sql_trace_rows step rest tail ->
+      sql_trace_rows step (SqlTraceRow row rest)
+        (sql_trace_append (sql_trace_of_outcome (SqlSuccess outputs)) tail).
+
+Lemma sql_trace_rows_transport : forall A B
+    (left right : A -> sql_outcome (list B) -> Prop),
+  (forall row outcome, left row outcome <-> right row outcome) ->
+  forall source target, sql_trace_rows left source target <-> sql_trace_rows right source target.
+Proof.
+intros A B left right Hstep source target; split; intro H; induction H.
+- apply ETraceRows_End.
+- apply ETraceRows_InputError.
+- apply ETraceRows_RowError; now apply Hstep.
+- eapply ETraceRows_Cons; [now apply Hstep|exact IHsql_trace_rows].
+- apply ETraceRows_End.
+- apply ETraceRows_InputError.
+- apply ETraceRows_RowError; now apply Hstep.
+- eapply ETraceRows_Cons; [now apply Hstep|exact IHsql_trace_rows].
+Qed.
+
+Lemma sql_trace_finish_prefix : forall A (rows : list A) tail,
+  sql_trace_finish (sql_trace_append (sql_trace_of_outcome (SqlSuccess rows)) tail) =
+  match sql_trace_finish tail with
+  | SqlSuccess suffix => SqlSuccess (rows ++ suffix)
+  | SqlError error => SqlError error
+  end.
+Proof.
+intros A rows; induction rows; intro tail; simpl; [destruct (sql_trace_finish tail); reflexivity|].
+rewrite IHrows; destruct (sql_trace_finish tail); reflexivity.
+Qed.
+
+Lemma sql_trace_drop_compose : forall A first second (source : sql_execution_trace A),
+  sql_trace_drop second (sql_trace_drop first source) = sql_trace_drop (first + second) source.
+Proof.
+intros A first; induction first; intros second source; [reflexivity|].
+destruct source; simpl; try (destruct second; reflexivity); apply IHfirst.
 Qed.

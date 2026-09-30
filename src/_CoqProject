@@ -35,6 +35,7 @@ data/sql/SqlBagAbstraction.v
 data/sql/SqlRenameFacts.v
 data/sql/SqlQuerySyntax.v
 data/sql/SqlQuerySemantics.v
+data/sql/SqlQueryTrace.v
 data/sql/SqlListFacts.v
 data/sql/SqlQueryWellFormed.v
 data/sql/SqlQueryFacts.v
