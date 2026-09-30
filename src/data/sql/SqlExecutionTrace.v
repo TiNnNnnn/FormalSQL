@@ -267,6 +267,61 @@ Lemma sql_trace_forall_true : forall A (source : sql_execution_trace A),
   sql_trace_forall (fun _ => True) source.
 Proof. intros A source; induction source; simpl; tauto. Qed.
 
+(** Functionalization is conditional on all outcomes of the actual row
+    callback, not just one successful evaluation. Other rows stay relational. *)
+Lemma sql_trace_rows_functional : forall A B (P : A -> Prop)
+    (step : A -> sql_outcome (list B) -> Prop) evaluate,
+  (forall row outcome, P row -> (step row outcome <-> outcome = evaluate row)) ->
+  forall source target, sql_trace_forall P source ->
+    (sql_trace_rows step source target <->
+      target = sql_trace_bind source (fun row => sql_trace_of_outcome (evaluate row))).
+Proof.
+intros A B P step evaluate Hstep source; induction source as [|row rest IH|error]; intros target Hsource.
+- split; intro H; [now inversion H|subst target; constructor].
+- destruct Hsource as [Hrow Hrest]; split; intro H.
+  + inversion H as [| |r rs failure Herr|r rs outputs tail Hout Htail]; subst.
+    * pose proof (proj1 (Hstep row _ Hrow) Herr) as Heq.
+      cbn [sql_trace_bind]; rewrite <- Heq; reflexivity.
+    * pose proof (proj1 (Hstep row _ Hrow) Hout) as Heq.
+      apply (proj1 (IH tail Hrest)) in Htail.
+      cbn [sql_trace_bind]; rewrite <- Heq; now rewrite Htail.
+  + subst target; cbn [sql_trace_bind].
+    destruct (evaluate row) as [outputs|failure] eqn:Heval.
+    * eapply ETraceRows_Cons.
+      -- apply (proj2 (Hstep row _ Hrow)); symmetry; exact Heval.
+      -- apply (proj2 (IH _ Hrest)); reflexivity.
+    * apply ETraceRows_RowError, (proj2 (Hstep row _ Hrow)); symmetry; exact Heval.
+- split; intro H; [now inversion H|subst target; constructor].
+Qed.
+
+(** Only the demanded prefix, including the first rejected row, needs a
+    callback contract. No success/encoding premise is required afterwards. *)
+Lemma sql_trace_index_guard_bound : forall A B (P : A -> Prop)
+    (observe : A -> B) (next : nat * A -> sql_execution_trace B) error source start bound,
+  sql_trace_forall P source ->
+  (forall position row, P row -> start <= position <= start + bound ->
+    next (position, row) = if Nat.ltb position (start + bound)
+      then SqlTraceRow (observe row) SqlTraceEnd else SqlTraceError error) ->
+  sql_trace_bind (sql_trace_index start source) next =
+    sql_trace_bind (sql_trace_assert_bound error bound source)
+      (fun row => SqlTraceRow (observe row) SqlTraceEnd).
+Proof.
+intros A B P observe next error source; induction source as [|row rest IH|upstream];
+  intros start bound Hsource Hnext; [reflexivity| |reflexivity].
+destruct Hsource as [Hrow Hrest].
+pose proof (Hnext start row Hrow ltac:(lia)) as Hhead.
+destruct bound as [|bound].
+- rewrite Nat.add_0_r, Nat.ltb_irrefl in Hhead.
+  cbn [sql_trace_index sql_trace_bind sql_trace_assert_bound]; now rewrite Hhead.
+- assert (Hlt : Nat.ltb start (start + S bound) = true) by (apply Nat.ltb_lt; lia).
+  rewrite Hlt in Hhead.
+  cbn [sql_trace_index sql_trace_bind sql_trace_assert_bound]; rewrite Hhead.
+  cbn [sql_trace_append]; f_equal; apply IH; [exact Hrest|].
+  intros position child Hchild Hrange.
+  replace (S start + bound) with (start + S bound) by lia.
+  apply Hnext; [exact Hchild|lia].
+Qed.
+
 (** Conditional scalar proofs need evidence about the actual input rows.
     In particular, metadata about a failed complete outcome is insufficient. *)
 Lemma sql_trace_rows_transport_on : forall A B (P : A -> Prop)

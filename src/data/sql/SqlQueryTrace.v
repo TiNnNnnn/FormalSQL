@@ -86,6 +86,23 @@ Definition eval_row_number_trace env attribute embed source :=
   sql_trace_rows (query_row_number_trace_step env attribute embed)
     (sql_trace_index 1 source).
 
+Lemma row_number_trace_functional : forall env attribute embed source target,
+  eval_row_number_trace env attribute embed source target <->
+  target = sql_trace_bind (sql_trace_index 1 source) (fun indexed =>
+    sql_trace_of_outcome (match embed (fst indexed) with
+      | Some value => SqlSuccess (query_window_attach_value T attribute value (snd indexed) :: nil)
+      | None => SqlError (DataException NumericValueOutOfRange)
+      end)).
+Proof.
+intros; unfold eval_row_number_trace.
+apply sql_trace_rows_functional with (P := fun _ => True); [|apply sql_trace_forall_true].
+intros [position row] outcome _; unfold query_row_number_trace_step.
+cbn [query_window_items_outcome query_window_item_value_outcome qwi_function qwi_attribute fst snd].
+destruct (embed position); split.
+all: try solve [intros [computed [Heval Hout]]; injection Heval as <-; exact Hout].
+all: intro Hout; eexists; split; [reflexivity|exact Hout].
+Qed.
+
 Lemma row_number_trace_schema : forall env attribute embed columns source target,
   eval_row_number_trace env attribute embed source target ->
   sql_trace_forall (fun row => Fset.equal (Tuple.A T) (Tuple.labels T row)
