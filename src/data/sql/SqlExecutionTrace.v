@@ -184,6 +184,17 @@ destruct source; simpl in *; try exact I.
 destruct H; split; [assumption|now apply IHcount].
 Qed.
 
+Lemma sql_trace_forall_finish : forall A (P : A -> Prop) source rows,
+  sql_trace_forall P source -> sql_trace_finish source = SqlSuccess rows -> Forall P rows.
+Proof.
+intros A P source; induction source as [|row rest IH|error]; intros rows Hsafe Hfinish;
+  simpl in *; try discriminate.
+- injection Hfinish as <-; constructor.
+- destruct (sql_trace_finish rest) as [tail|error] eqn:Hrest; [|discriminate].
+  injection Hfinish as <-; constructor; [tauto|].
+  apply IH; [tauto|reflexivity].
+Qed.
+
 Lemma sql_trace_forall_drop : forall A (P : A -> Prop) count source,
   sql_trace_forall P source -> sql_trace_forall P (sql_trace_drop count source).
 Proof.

@@ -1,5 +1,5 @@
 From Stdlib Require Import List.
-Require Import FiniteSet FiniteBag FiniteCollection FTuples Env Bool3
+Require Import OrderedSet FiniteSet FiniteBag FiniteCollection FTuples Env Bool3
   SqlOutcome SqlExecutionTrace SqlQuerySyntax SqlQuerySemantics.
 
 Set Implicit Arguments.
@@ -175,8 +175,10 @@ Qed.
 (** Execution evidence for a streaming unary spine in the existing query AST.
     Leaves enumerate actual bags and carry row-layout evidence, not just output
     metadata. There is no opaque-Input or completed-outcome fallback, no rule for
-    QExpr_Error (an analysis outcome), and no implicit choice for blocking/join
-    operators. Scalar subqueries still use the existing native scalar semantics;
+    QExpr_Error (an analysis outcome), and no fallback for join operators.
+    The named BlockingOrder cases certify a full blocking sort only, not an
+    index-ordered scan, incremental sort, or every implementation of ORDER BY.
+    Scalar subqueries still use the existing native scalar semantics;
     this relation is not a certificate for their physical demand or for complete
     typed admission. Even FETCH 0 requires an interpreted child here: finite
     trace existence is not a claim about termination of arbitrary SQL. *)
@@ -205,6 +207,16 @@ Inductive eval_query_stream_trace (env : Env.env T) :
       eval_query_stream_trace env input source ->
       eval_project_trace env select source target ->
       eval_query_stream_trace env (QExpr_Project select input) target
+  | EQueryStream_BlockingOrderError : forall keys input source error,
+      eval_query_stream_trace env input source ->
+      sql_trace_finish source = SqlError error ->
+      eval_query_stream_trace env (QExpr_OrderBy keys input) (SqlTraceError error)
+  | EQueryStream_BlockingOrder : forall keys input source rows output,
+      eval_query_stream_trace env input source ->
+      sql_trace_finish source = SqlSuccess rows ->
+      order_by_rows value_is_null keys rows output ->
+      eval_query_stream_trace env (QExpr_OrderBy keys input)
+        (sql_trace_of_outcome (SqlSuccess output))
   | EQueryStream_Offset : forall offset input source,
       eval_query_stream_trace env input source ->
       eval_query_stream_trace env (QExpr_Offset offset input) (sql_trace_drop offset source)
@@ -220,6 +232,22 @@ Proof.
 intros env query trace H; induction H; simpl in *; try assumption.
 - eapply filter_trace_forall; eassumption.
 - eapply project_trace_schema; eassumption.
+- exact I.
+- pose proof (sql_trace_forall_finish _ _ IHeval_query_stream_trace H0) as Hrows.
+  rewrite Forall_forall in Hrows.
+  destruct H1 as [Hbag Horder].
+  assert (Houtput : Forall (fun row => Fset.equal (Tuple.A T) (Tuple.labels T row)
+    (query_outputs_sort T (query_expr_outputs input)) = true) output).
+  { apply Forall_forall; intros row Hin.
+    assert (Hmember : Febag.mem (Fecol.CBag (Tuple.CTuple T)) row (query_rows_bag output) = true).
+    { unfold query_rows_bag; rewrite Febag.mem_mk_bag; now apply Oeset.in_mem_bool. }
+    rewrite (Febag.mem_eq_2 (Fecol.CBag (Tuple.CTuple T)) _ _ Hbag row) in Hmember.
+    unfold query_rows_bag in Hmember; rewrite Febag.mem_mk_bag in Hmember.
+    apply Oeset.mem_bool_true_iff in Hmember.
+    destruct Hmember as [actual [Heq HinActual]].
+    rewrite (Fset.equal_eq_1 _ _ _ _ (Tuple.tuple_eq_labels T _ _ Heq)).
+    now apply Hrows. }
+  clear Hrows Hbag Horder; induction Houtput; simpl; tauto.
 - apply sql_trace_forall_drop; assumption.
 - apply sql_trace_forall_take; assumption.
 Qed.
