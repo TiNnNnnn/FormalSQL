@@ -150,4 +150,95 @@ intros env predicate rows; induction rows as [|row rest IH]; intros outcome Hrow
       unfold filter_cons_outcome; destruct tail; destruct (Bool.is_true (Tuple.B T) truth); reflexivity.
 Qed.
 
+(** Execution evidence for a streaming unary spine in the existing query AST.
+    Leaves enumerate actual bags and carry row-layout evidence, not just output
+    metadata. There is no opaque-Input or completed-outcome fallback, no rule for
+    QExpr_Error (an analysis outcome), and no implicit choice for blocking/join
+    operators. Scalar subqueries still use the existing native scalar semantics;
+    this relation is not a certificate for their physical demand or for complete
+    typed admission. Even FETCH 0 requires an interpreted child here: finite
+    trace existence is not a claim about termination of arbitrary SQL. *)
+Inductive eval_query_stream_trace (env : Env.env T) :
+    query_expr T relname -> sql_execution_trace (Tuple.tuple T) -> Prop :=
+  | EQueryStream_Values : forall outputs bag rows,
+      query_same_rows_as_bag rows bag ->
+      sql_trace_forall (fun row => Fset.equal (Tuple.A T) (Tuple.labels T row)
+        (query_outputs_sort T outputs) = true) (sql_trace_of_outcome (SqlSuccess rows)) ->
+      eval_query_stream_trace env (QExpr_Values outputs bag)
+        (sql_trace_of_outcome (SqlSuccess rows))
+  | EQueryStream_Table : forall outputs table rows,
+      Fset.equal (Tuple.A T) (query_outputs_sort T outputs) (basesort table) = true ->
+      query_same_rows_as_bag rows (instance table) ->
+      sql_trace_forall (fun row => Fset.equal (Tuple.A T) (Tuple.labels T row)
+        (query_outputs_sort T outputs) = true) (sql_trace_of_outcome (SqlSuccess rows)) ->
+      eval_query_stream_trace env (QExpr_Table outputs table)
+        (sql_trace_of_outcome (SqlSuccess rows))
+  | EQueryStream_Filter : forall predicate input source target,
+      scalar_expr_contains_analysis_error predicate = false ->
+      eval_query_stream_trace env input source ->
+      eval_filter_trace env predicate source target ->
+      eval_query_stream_trace env (QExpr_Filter predicate input) target
+  | EQueryStream_Project : forall select input source target,
+      existsb (fun item => scalar_expr_contains_analysis_error (fst item)) select = false ->
+      eval_query_stream_trace env input source ->
+      eval_project_trace env select source target ->
+      eval_query_stream_trace env (QExpr_Project select input) target
+  | EQueryStream_Offset : forall offset input source,
+      eval_query_stream_trace env input source ->
+      eval_query_stream_trace env (QExpr_Offset offset input) (sql_trace_drop offset source)
+  | EQueryStream_Fetch : forall count input source,
+      eval_query_stream_trace env input source ->
+      eval_query_stream_trace env (QExpr_Fetch count input) (sql_trace_take count source).
+
+Lemma query_stream_trace_schema : forall env query trace,
+  eval_query_stream_trace env query trace ->
+  sql_trace_forall (fun row => Fset.equal (Tuple.A T) (Tuple.labels T row)
+    (query_outputs_sort T (query_expr_outputs query)) = true) trace.
+Proof.
+intros env query trace H; induction H; simpl in *; try assumption.
+- eapply filter_trace_forall; eassumption.
+- eapply project_trace_schema; eassumption.
+- apply sql_trace_forall_drop; assumption.
+- apply sql_trace_forall_take; assumption.
+Qed.
+
+Lemma query_stream_trace_no_analysis_error : forall env query trace,
+  eval_query_stream_trace env query trace -> query_expr_contains_analysis_error query = false.
+Proof.
+intros env query trace H; induction H; simpl; try reflexivity; try assumption;
+  now rewrite H, IHeval_query_stream_trace.
+Qed.
+
+(** Consume the source's proved layout when lifting a scalar rewrite. The
+    source is a query, not a bare trace variable or an unchecked Input promise. *)
+Lemma query_stream_filter_transport : forall env input left right,
+  scalar_expr_contains_analysis_error left = false ->
+  scalar_expr_contains_analysis_error right = false ->
+  (forall row outcome,
+    Fset.equal (Tuple.A T) (Tuple.labels T row)
+      (query_outputs_sort T (query_expr_outputs input)) = true ->
+    (scalar (env_t T env row) left outcome <-> scalar (env_t T env row) right outcome)) ->
+  forall trace,
+    eval_query_stream_trace env (QExpr_Filter left input) trace <->
+    eval_query_stream_trace env (QExpr_Filter right input) trace.
+Proof.
+intros env input left right Hleft Hright Hscalar trace.
+assert (Hrows : forall source target, eval_query_stream_trace env input source ->
+  (eval_filter_trace env left source target <-> eval_filter_trace env right source target)).
+{ intros source target Hsource.
+  apply sql_trace_rows_transport_on with (P := fun row =>
+    Fset.equal (Tuple.A T) (Tuple.labels T row)
+      (query_outputs_sort T (query_expr_outputs input)) = true).
+  - intros row outcome Hrow; split; intros [truth [Htruth Heq]];
+      exists truth; split; try exact Heq.
+    + exact (proj1 (Hscalar row truth Hrow) Htruth).
+    + exact (proj2 (Hscalar row truth Hrow) Htruth).
+  - exact (query_stream_trace_schema Hsource). }
+split; intro Htrace; inversion Htrace; subst.
+- eapply EQueryStream_Filter; [exact Hright|eassumption|].
+  apply (proj1 (Hrows _ _ ltac:(eassumption))); assumption.
+- eapply EQueryStream_Filter; [exact Hleft|eassumption|].
+  apply (proj2 (Hrows _ _ ltac:(eassumption))); assumption.
+Qed.
+
 End Rows.
