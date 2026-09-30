@@ -72,6 +72,40 @@ destruct truth; [destruct (Bool.is_true (Tuple.B T) b)|];
   inversion Heq; subst; repeat constructor; assumption.
 Qed.
 
+(** One unpartitioned ROW_NUMBER consumes one input row at a time. Reuse the
+    native window item evaluator, including its concrete embedding overflow.
+    Empty frame arguments are justified only for this frame-independent item. *)
+Definition query_row_number_trace_step env attribute embed indexed outcome :=
+  exists computed,
+    query_window_items_outcome symbol_runtime_error aggregate_runtime_error
+      env (fst indexed) nil nil (QueryWindowItem attribute (QueryWindowRowNumber embed) :: nil)
+      (snd indexed) = Some computed /\
+    outcome = sql_outcome_map (fun row => row :: nil) computed.
+
+Definition eval_row_number_trace env attribute embed source :=
+  sql_trace_rows (query_row_number_trace_step env attribute embed)
+    (sql_trace_index 1 source).
+
+Lemma row_number_trace_schema : forall env attribute embed columns source target,
+  eval_row_number_trace env attribute embed source target ->
+  sql_trace_forall (fun row => Fset.equal (Tuple.A T) (Tuple.labels T row)
+    (query_outputs_sort T columns) = true) source ->
+  sql_trace_forall (fun row => Fset.equal (Tuple.A T) (Tuple.labels T row)
+    (query_outputs_sort T (columns ++ attribute :: nil)) = true) target.
+Proof.
+intros env attribute embed columns source target Htrace Hsource.
+eapply sql_trace_rows_forall; [|exact Htrace|apply sql_trace_index_forall; exact Hsource].
+intros [position row] outputs Hrow [computed [Hvalue Heq]].
+cbn [query_window_items_outcome query_window_item_value_outcome qwi_function qwi_attribute fst snd] in Hvalue.
+destruct (embed position) as [value|]; inversion Hvalue; subst;
+  inversion Heq; subst.
+constructor; [|constructor].
+unfold query_window_attach_value, query_outputs_sort.
+rewrite (Fset.equal_eq_1 _ _ _ _ (Tuple.labels_mk_tuple T _ _)).
+rewrite (Fset.equal_eq_2 _ _ _ _ (Fset.mk_set_app (Tuple.A T) _ _)).
+apply Fset.union_eq; [exact Hrow|apply Fset.equal_refl].
+Qed.
+
 (** Observers of an actual demanded row stream. A scalar subquery must pull a
     second row to distinguish one result from a cardinality violation, but
     must not pull a third. EXISTS stops at the first produced row. Its stream
@@ -255,6 +289,11 @@ Inductive eval_query_stream_trace : Env.env T ->
       eval_query_stream_trace env input source ->
       eval_assert_trace env assertion_error predicate source target ->
       eval_query_stream_trace env (QExpr_Assert assertion_error predicate input) target
+  | EQueryStream_RowNumber : forall env frame attribute embed input source target,
+      eval_query_stream_trace env input source ->
+      eval_row_number_trace env attribute embed source target ->
+      eval_query_stream_trace env
+        (QExpr_Window frame nil nil (QueryWindowItem attribute (QueryWindowRowNumber embed) :: nil) input) target
   | EQueryStream_NestedLoopJoin : forall env predicate select left_select right_select left right source target,
       query_expr_contains_analysis_error
         (QExpr_Join QueryJoinInner predicate select left_select right_select left right) = false ->
@@ -299,6 +338,7 @@ intros env query trace H; induction H; simpl in *; try assumption.
 - eapply filter_trace_forall; eassumption.
 - eapply project_trace_schema; eassumption.
 - eapply assert_trace_forall; eassumption.
+- eapply row_number_trace_schema; eassumption.
 - eapply sql_trace_flat_map_forall with (P := fun _ => True); [|eassumption|apply sql_trace_forall_true].
   intros row child _ [inner [_ Hrow]]; eapply inner_join_trace_row_schema; exact Hrow.
 - eapply sql_trace_flat_map_forall with (P := fun _ => True); [|eassumption|apply sql_trace_forall_true].

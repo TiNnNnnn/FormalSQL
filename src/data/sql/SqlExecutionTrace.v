@@ -207,6 +207,14 @@ Fixpoint sql_trace_forall {A} (P : A -> Prop) (source : sql_execution_trace A) :
   | _ => True
   end.
 
+Lemma sql_trace_index_forall : forall A (P : A -> Prop) source start,
+  sql_trace_forall P source ->
+  sql_trace_forall (fun indexed => P (snd indexed)) (sql_trace_index start source).
+Proof.
+intros A P source; induction source; intros start H; simpl in *; try exact I.
+destruct H as [Hrow Hrest]; split; [exact Hrow|now apply IHsource].
+Qed.
+
 Lemma sql_trace_forall_prefix : forall A (P : A -> Prop) rows tail,
   sql_trace_forall P (sql_trace_append (sql_trace_of_outcome (SqlSuccess rows)) tail) <->
   Forall P rows /\ sql_trace_forall P tail.
