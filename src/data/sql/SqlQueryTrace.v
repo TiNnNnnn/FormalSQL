@@ -172,55 +172,88 @@ intros env predicate rows; induction rows as [|row rest IH]; intros outcome Hrow
       unfold filter_cons_outcome; destruct tail; destruct (Bool.is_true (Tuple.B T) truth); reflexivity.
 Qed.
 
-(** Execution evidence for a streaming unary spine in the existing query AST.
+(** One left row of an inner nested loop. Pairing is pure tuple construction;
+    predicates and SELECT still use native relational scalar evaluation. *)
+Definition eval_inner_join_trace_row env predicate select left right target :=
+  exists filtered,
+    eval_filter_trace env predicate
+      (sql_trace_bind right (fun row => SqlTraceRow (Tuple.join_tuple T left row) SqlTraceEnd)) filtered /\
+    eval_project_trace env select filtered target.
+
+Lemma inner_join_trace_row_schema : forall env predicate select left right target,
+  eval_inner_join_trace_row env predicate select left right target ->
+  sql_trace_forall (fun row => Fset.equal (Tuple.A T) (Tuple.labels T row)
+    (query_outputs_sort T (scalar_select_outputs select)) = true) target.
+Proof. intros * [filtered [_ Hproject]]; eapply project_trace_schema; exact Hproject. Qed.
+
+(** Execution evidence for streaming operators in the existing query AST.
     Leaves enumerate actual bags and carry row-layout evidence, not just output
     metadata. There is no opaque-Input or completed-outcome fallback, no rule for
-    QExpr_Error (an analysis outcome), and no fallback for join operators.
+    QExpr_Error (an analysis outcome), and no generic join fallback. The named
+    NestedLoop cases describe only inner loops, not hash/merge/outer joins.
     The named BlockingOrder cases certify a full blocking sort only, not an
     index-ordered scan, incremental sort, or every implementation of ORDER BY.
     Scalar subqueries still use the existing native scalar semantics;
     this relation is not a certificate for their physical demand or for complete
     typed admission. Even FETCH 0 requires an interpreted child here: finite
     trace existence is not a claim about termination of arbitrary SQL. *)
-Inductive eval_query_stream_trace (env : Env.env T) :
+Inductive eval_query_stream_trace : Env.env T ->
     query_expr T relname -> sql_execution_trace (Tuple.tuple T) -> Prop :=
-  | EQueryStream_Values : forall outputs bag rows,
+  | EQueryStream_Values : forall env outputs bag rows,
       query_same_rows_as_bag rows bag ->
       sql_trace_forall (fun row => Fset.equal (Tuple.A T) (Tuple.labels T row)
         (query_outputs_sort T outputs) = true) (sql_trace_of_outcome (SqlSuccess rows)) ->
       eval_query_stream_trace env (QExpr_Values outputs bag)
         (sql_trace_of_outcome (SqlSuccess rows))
-  | EQueryStream_Table : forall outputs table rows,
+  | EQueryStream_Table : forall env outputs table rows,
       Fset.equal (Tuple.A T) (query_outputs_sort T outputs) (basesort table) = true ->
       query_same_rows_as_bag rows (instance table) ->
       sql_trace_forall (fun row => Fset.equal (Tuple.A T) (Tuple.labels T row)
         (query_outputs_sort T outputs) = true) (sql_trace_of_outcome (SqlSuccess rows)) ->
       eval_query_stream_trace env (QExpr_Table outputs table)
         (sql_trace_of_outcome (SqlSuccess rows))
-  | EQueryStream_Filter : forall predicate input source target,
+  | EQueryStream_Filter : forall env predicate input source target,
       scalar_expr_contains_analysis_error predicate = false ->
       eval_query_stream_trace env input source ->
       eval_filter_trace env predicate source target ->
       eval_query_stream_trace env (QExpr_Filter predicate input) target
-  | EQueryStream_Project : forall select input source target,
+  | EQueryStream_Project : forall env select input source target,
       existsb (fun item => scalar_expr_contains_analysis_error (fst item)) select = false ->
       eval_query_stream_trace env input source ->
       eval_project_trace env select source target ->
       eval_query_stream_trace env (QExpr_Project select input) target
-  | EQueryStream_BlockingOrderError : forall keys input source error,
+  | EQueryStream_NestedLoopJoin : forall env predicate select left_select right_select left right source target,
+      query_expr_contains_analysis_error
+        (QExpr_Join QueryJoinInner predicate select left_select right_select left right) = false ->
+      eval_query_stream_trace env left source ->
+      sql_trace_flat_map (fun row output => exists inner,
+        eval_query_stream_trace env right inner /\
+        eval_inner_join_trace_row env predicate select row inner output) source target ->
+      eval_query_stream_trace env
+        (QExpr_Join QueryJoinInner predicate select left_select right_select left right) target
+  | EQueryStream_NestedLoopApply : forall env predicate select left_select right_select left right source target,
+      query_expr_contains_analysis_error
+        (QExpr_Apply QueryJoinInner predicate select left_select right_select left right) = false ->
+      eval_query_stream_trace env left source ->
+      sql_trace_flat_map (fun row output => exists inner,
+        eval_query_stream_trace (env_t T env row) right inner /\
+        eval_inner_join_trace_row env predicate select row inner output) source target ->
+      eval_query_stream_trace env
+        (QExpr_Apply QueryJoinInner predicate select left_select right_select left right) target
+  | EQueryStream_BlockingOrderError : forall env keys input source error,
       eval_query_stream_trace env input source ->
       sql_trace_finish source = SqlError error ->
       eval_query_stream_trace env (QExpr_OrderBy keys input) (SqlTraceError error)
-  | EQueryStream_BlockingOrder : forall keys input source rows output,
+  | EQueryStream_BlockingOrder : forall env keys input source rows output,
       eval_query_stream_trace env input source ->
       sql_trace_finish source = SqlSuccess rows ->
       order_by_rows value_is_null keys rows output ->
       eval_query_stream_trace env (QExpr_OrderBy keys input)
         (sql_trace_of_outcome (SqlSuccess output))
-  | EQueryStream_Offset : forall offset input source,
+  | EQueryStream_Offset : forall env offset input source,
       eval_query_stream_trace env input source ->
       eval_query_stream_trace env (QExpr_Offset offset input) (sql_trace_drop offset source)
-  | EQueryStream_Fetch : forall count input source,
+  | EQueryStream_Fetch : forall env count input source,
       eval_query_stream_trace env input source ->
       eval_query_stream_trace env (QExpr_Fetch count input) (sql_trace_take count source).
 
@@ -232,6 +265,10 @@ Proof.
 intros env query trace H; induction H; simpl in *; try assumption.
 - eapply filter_trace_forall; eassumption.
 - eapply project_trace_schema; eassumption.
+- eapply sql_trace_flat_map_forall with (P := fun _ => True); [|eassumption|apply sql_trace_forall_true].
+  intros row child _ [inner [_ Hrow]]; eapply inner_join_trace_row_schema; exact Hrow.
+- eapply sql_trace_flat_map_forall with (P := fun _ => True); [|eassumption|apply sql_trace_forall_true].
+  intros row child _ [inner [_ Hrow]]; eapply inner_join_trace_row_schema; exact Hrow.
 - exact I.
 - pose proof (sql_trace_forall_finish _ _ IHeval_query_stream_trace H0) as Hrows.
   rewrite Forall_forall in Hrows.
@@ -257,6 +294,46 @@ Lemma query_stream_trace_no_analysis_error : forall env query trace,
 Proof.
 intros env query trace H; induction H; simpl; try reflexivity; try assumption;
   now rewrite H, IHeval_query_stream_trace.
+Qed.
+
+(** Decorrelation for the same streaming inner-loop schedule. Independence is
+    required only on rows actually admitted by the left source's proved layout.
+    The right query may be nondeterministic or fail after yielding a prefix;
+    no completed-outcome equality is substituted for trace equivalence. *)
+Lemma query_stream_inner_apply_join : forall env predicate select left_select right_select left right,
+  (forall row trace,
+    Fset.equal (Tuple.A T) (Tuple.labels T row)
+      (query_outputs_sort T (query_expr_outputs left)) = true ->
+    (eval_query_stream_trace (env_t T env row) right trace <->
+     eval_query_stream_trace env right trace)) ->
+  forall trace,
+    eval_query_stream_trace env
+      (QExpr_Apply QueryJoinInner predicate select left_select right_select left right) trace <->
+    eval_query_stream_trace env
+      (QExpr_Join QueryJoinInner predicate select left_select right_select left right) trace.
+Proof.
+intros env predicate select left_select right_select left right Hindependent trace.
+assert (Hsteps : forall source target, eval_query_stream_trace env left source ->
+  (sql_trace_flat_map (fun row output => exists inner,
+      eval_query_stream_trace (env_t T env row) right inner /\
+      eval_inner_join_trace_row env predicate select row inner output) source target <->
+   sql_trace_flat_map (fun row output => exists inner,
+      eval_query_stream_trace env right inner /\
+      eval_inner_join_trace_row env predicate select row inner output) source target)).
+{ intros source target Hsource.
+  apply sql_trace_flat_map_transport_on with (P := fun row =>
+    Fset.equal (Tuple.A T) (Tuple.labels T row)
+      (query_outputs_sort T (query_expr_outputs left)) = true).
+  - intros row child Hrow; split; intros [inner [Hinner Hstep]];
+      exists inner; split; try exact Hstep.
+    + exact (proj1 (Hindependent row inner Hrow) Hinner).
+    + exact (proj2 (Hindependent row inner Hrow) Hinner).
+  - exact (query_stream_trace_schema Hsource). }
+split; intro Htrace; inversion Htrace; subst.
+- eapply EQueryStream_NestedLoopJoin; [eassumption|eassumption|].
+  apply (proj1 (Hsteps _ _ ltac:(eassumption))); assumption.
+- eapply EQueryStream_NestedLoopApply; [eassumption|eassumption|].
+  apply (proj2 (Hsteps _ _ ltac:(eassumption))); assumption.
 Qed.
 
 (** A scalar subquery needs one output column and a real NULL value, as at

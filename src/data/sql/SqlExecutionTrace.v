@@ -251,3 +251,62 @@ eapply sql_trace_rows_transport_on with (P := fun _ => True).
 - intros row outcome _; apply Hstep.
 - apply sql_trace_forall_true.
 Qed.
+
+(** Relational dependent composition. Unlike an atomic row callback, a child
+    query can yield rows before failing. On failure the later outer rows need
+    no interpretation; successful completion is required before continuing.
+    Each occurrence may choose a different legal child trace. *)
+Inductive sql_trace_flat_map {A B}
+    (step : A -> sql_execution_trace B -> Prop) :
+    sql_execution_trace A -> sql_execution_trace B -> Prop :=
+  | ETraceFlatMap_End : sql_trace_flat_map step SqlTraceEnd SqlTraceEnd
+  | ETraceFlatMap_InputError : forall error,
+      sql_trace_flat_map step (SqlTraceError error) (SqlTraceError error)
+  | ETraceFlatMap_ChildError : forall row rest child error,
+      step row child -> sql_trace_finish child = SqlError error ->
+      sql_trace_flat_map step (SqlTraceRow row rest) child
+  | ETraceFlatMap_Cons : forall row rest child rows tail,
+      step row child -> sql_trace_finish child = SqlSuccess rows ->
+      sql_trace_flat_map step rest tail ->
+      sql_trace_flat_map step (SqlTraceRow row rest) (sql_trace_append child tail).
+
+Lemma sql_trace_forall_append : forall A (P : A -> Prop) first second,
+  sql_trace_forall P first -> sql_trace_forall P second ->
+  sql_trace_forall P (sql_trace_append first second).
+Proof.
+intros A P first; induction first; intros second Hfirst Hsecond; simpl in *;
+  try exact I; try exact Hsecond.
+destruct Hfirst; split; [assumption|apply IHfirst; assumption].
+Qed.
+
+Lemma sql_trace_flat_map_forall : forall A B (P : A -> Prop) (Q : B -> Prop) step,
+  (forall row child, P row -> step row child -> sql_trace_forall Q child) ->
+  forall source target, sql_trace_flat_map step source target ->
+  sql_trace_forall P source -> sql_trace_forall Q target.
+Proof.
+intros A B P Q step Hstep source target H; induction H; simpl; intro Hsource; try exact I.
+- eapply Hstep; [exact (proj1 Hsource)|eassumption].
+- apply sql_trace_forall_append.
+  + eapply Hstep; [exact (proj1 Hsource)|eassumption].
+  + apply IHsql_trace_flat_map; exact (proj2 Hsource).
+Qed.
+
+Lemma sql_trace_flat_map_transport_on : forall A B (P : A -> Prop)
+    (left right : A -> sql_execution_trace B -> Prop),
+  (forall row child, P row -> (left row child <-> right row child)) ->
+  forall source target, sql_trace_forall P source ->
+    (sql_trace_flat_map left source target <-> sql_trace_flat_map right source target).
+Proof.
+intros A B P left right Hstep source target Hsource; split; intro H;
+  induction H; simpl in Hsource.
+- constructor.
+- constructor.
+- eapply ETraceFlatMap_ChildError; [apply (proj1 (Hstep _ _ (proj1 Hsource))); eassumption|eassumption].
+- eapply ETraceFlatMap_Cons; [apply (proj1 (Hstep _ _ (proj1 Hsource))); eassumption|eassumption|].
+  apply IHsql_trace_flat_map; exact (proj2 Hsource).
+- constructor.
+- constructor.
+- eapply ETraceFlatMap_ChildError; [apply (proj2 (Hstep _ _ (proj1 Hsource))); eassumption|eassumption].
+- eapply ETraceFlatMap_Cons; [apply (proj2 (Hstep _ _ (proj1 Hsource))); eassumption|eassumption|].
+  apply IHsql_trace_flat_map; exact (proj2 Hsource).
+Qed.
