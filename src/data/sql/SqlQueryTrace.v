@@ -44,6 +44,32 @@ Definition query_project_trace_step env select row outcome :=
 Definition eval_filter_trace env predicate := sql_trace_rows (query_filter_trace_step env predicate).
 Definition eval_project_trace env select := sql_trace_rows (query_project_trace_step env select).
 
+(** Filter preserves any actual row invariant; Project constructs its labels.
+    These statements cover prefixes followed by errors, not just successful
+    complete outcomes. They do not assume arbitrary Input metadata is valid. *)
+Lemma filter_trace_forall : forall env predicate (P : Tuple.tuple T -> Prop) source target,
+  eval_filter_trace env predicate source target ->
+  sql_trace_forall P source -> sql_trace_forall P target.
+Proof.
+intros env predicate P source target Htrace Hsource.
+eapply sql_trace_rows_forall; [|exact Htrace|exact Hsource].
+intros row outputs Hrow [truth [Htruth Heq]].
+destruct truth; inversion Heq; subst.
+destruct (Bool.is_true (Tuple.B T) b); repeat constructor; assumption.
+Qed.
+
+Lemma project_trace_schema : forall env select source target,
+  eval_project_trace env select source target ->
+  sql_trace_forall (fun row => Fset.equal (Tuple.A T) (Tuple.labels T row)
+    (Fset.mk_set (Tuple.A T) (scalar_select_outputs select)) = true) target.
+Proof.
+intros env select source target Htrace.
+eapply sql_trace_rows_forall with (P := fun _ => True); [|exact Htrace|apply sql_trace_forall_true].
+intros row outputs _ [fields [Hfields Heq]].
+destruct fields; inversion Heq; subst.
+constructor; [unfold project_row; apply Tuple.labels_mk_tuple|constructor].
+Qed.
+
 (** On already produced input rows, completion agrees with the existing native
     row evaluator. This does not erase prefixes from an upstream child error. *)
 Lemma project_trace_complete : forall env select rows trace,

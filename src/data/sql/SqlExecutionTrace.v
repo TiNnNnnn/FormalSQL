@@ -139,22 +139,6 @@ Inductive sql_trace_rows {A B}
       sql_trace_rows step (SqlTraceRow row rest)
         (sql_trace_append (sql_trace_of_outcome (SqlSuccess outputs)) tail).
 
-Lemma sql_trace_rows_transport : forall A B
-    (left right : A -> sql_outcome (list B) -> Prop),
-  (forall row outcome, left row outcome <-> right row outcome) ->
-  forall source target, sql_trace_rows left source target <-> sql_trace_rows right source target.
-Proof.
-intros A B left right Hstep source target; split; intro H; induction H.
-- apply ETraceRows_End.
-- apply ETraceRows_InputError.
-- apply ETraceRows_RowError; now apply Hstep.
-- eapply ETraceRows_Cons; [now apply Hstep|exact IHsql_trace_rows].
-- apply ETraceRows_End.
-- apply ETraceRows_InputError.
-- apply ETraceRows_RowError; now apply Hstep.
-- eapply ETraceRows_Cons; [now apply Hstep|exact IHsql_trace_rows].
-Qed.
-
 Lemma sql_trace_finish_prefix : forall A (rows : list A) tail,
   sql_trace_finish (sql_trace_append (sql_trace_of_outcome (SqlSuccess rows)) tail) =
   match sql_trace_finish tail with
@@ -171,4 +155,88 @@ Lemma sql_trace_drop_compose : forall A first second (source : sql_execution_tra
 Proof.
 intros A first; induction first; intros second source; [reflexivity|].
 destruct source; simpl; try (destruct second; reflexivity); apply IHfirst.
+Qed.
+
+(** A row invariant covers the emitted prefix even when completion fails.
+    It says nothing about termination, error freedom, or unconsumed rows. *)
+Fixpoint sql_trace_forall {A} (P : A -> Prop) (source : sql_execution_trace A) : Prop :=
+  match source with
+  | SqlTraceRow row rest => P row /\ sql_trace_forall P rest
+  | _ => True
+  end.
+
+Lemma sql_trace_forall_prefix : forall A (P : A -> Prop) rows tail,
+  sql_trace_forall P (sql_trace_append (sql_trace_of_outcome (SqlSuccess rows)) tail) <->
+  Forall P rows /\ sql_trace_forall P tail.
+Proof.
+intros A P rows; induction rows; intro tail; simpl.
+- split; [intro H; split; [constructor|exact H]|tauto].
+- rewrite IHrows; split.
+  + intros [Ha [Hr Htail]]; split; [now constructor|exact Htail].
+  + intros [Hrows Htail]; inversion Hrows; subst; tauto.
+Qed.
+
+Lemma sql_trace_forall_take : forall A (P : A -> Prop) count source,
+  sql_trace_forall P source -> sql_trace_forall P (sql_trace_take count source).
+Proof.
+intros A P count; induction count; intros source H; [exact I|].
+destruct source; simpl in *; try exact I.
+destruct H; split; [assumption|now apply IHcount].
+Qed.
+
+Lemma sql_trace_forall_drop : forall A (P : A -> Prop) count source,
+  sql_trace_forall P source -> sql_trace_forall P (sql_trace_drop count source).
+Proof.
+intros A P count; induction count; intros source H; [exact H|].
+destruct source; simpl in *; try exact I; apply IHcount; tauto.
+Qed.
+
+Lemma sql_trace_rows_forall : forall A B (P : A -> Prop) (Q : B -> Prop) step,
+  (forall row outputs, P row -> step row (SqlSuccess outputs) -> Forall Q outputs) ->
+  forall source target, sql_trace_rows step source target ->
+  sql_trace_forall P source -> sql_trace_forall Q target.
+Proof.
+intros A B P Q step Hstep source target H; induction H; intro Hsource; try exact I.
+apply sql_trace_forall_prefix; split.
+- eapply Hstep; [exact (proj1 Hsource)|eassumption].
+- apply IHsql_trace_rows; exact (proj2 Hsource).
+Qed.
+
+Lemma sql_trace_forall_true : forall A (source : sql_execution_trace A),
+  sql_trace_forall (fun _ => True) source.
+Proof. intros A source; induction source; simpl; tauto. Qed.
+
+(** Conditional scalar proofs need evidence about the actual input rows.
+    In particular, metadata about a failed complete outcome is insufficient. *)
+Lemma sql_trace_rows_transport_on : forall A B (P : A -> Prop)
+    (left right : A -> sql_outcome (list B) -> Prop),
+  (forall row outcome, P row -> (left row outcome <-> right row outcome)) ->
+  forall source target, sql_trace_forall P source ->
+    (sql_trace_rows left source target <-> sql_trace_rows right source target).
+Proof.
+intros A B P left right Hstep source target Hsource; split; intro H;
+  induction H; simpl in Hsource.
+- apply ETraceRows_End.
+- apply ETraceRows_InputError.
+- apply ETraceRows_RowError; apply (proj1 (Hstep _ _ (proj1 Hsource))); assumption.
+- eapply ETraceRows_Cons.
+  + apply (proj1 (Hstep _ _ (proj1 Hsource))); eassumption.
+  + apply IHsql_trace_rows; exact (proj2 Hsource).
+- apply ETraceRows_End.
+- apply ETraceRows_InputError.
+- apply ETraceRows_RowError; apply (proj2 (Hstep _ _ (proj1 Hsource))); assumption.
+- eapply ETraceRows_Cons.
+  + apply (proj2 (Hstep _ _ (proj1 Hsource))); eassumption.
+  + apply IHsql_trace_rows; exact (proj2 Hsource).
+Qed.
+
+Lemma sql_trace_rows_transport : forall A B
+    (left right : A -> sql_outcome (list B) -> Prop),
+  (forall row outcome, left row outcome <-> right row outcome) ->
+  forall source target, sql_trace_rows left source target <-> sql_trace_rows right source target.
+Proof.
+intros A B left right Hstep source target.
+eapply sql_trace_rows_transport_on with (P := fun _ => True).
+- intros row outcome _; apply Hstep.
+- apply sql_trace_forall_true.
 Qed.
