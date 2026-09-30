@@ -242,6 +242,50 @@ Definition eval_scalar_subquery_stream_outcome env null_value input outcome : Pr
     eval_query_stream_trace env input trace /\
     outcome = scalar_subquery_trace_outcome null_value (column :: nil) trace.
 
+(** Explicit target-demand evidence, not a claim that all pruning choices are
+    interchangeable. PG and ORCA can retain different targets below OFFSET 0.
+    The caller must supply the actual demanded plan; it is not existentially
+    selected to make a proof pass. Only an output-only unary path can be
+    pruned. Filter, ordering, grouping, joins and kept projections are barriers
+    because they may use the child's values. Full typed admission and physical
+    plan correspondence remain separate obligations. *)
+Inductive query_exists_target_pruning : query_expr T relname -> query_expr T relname -> Prop :=
+  | ETargetPruning_Keep : forall query, query_exists_target_pruning query query
+  | ETargetPruning_Project : forall select input demanded,
+      existsb (fun item => scalar_expr_contains_analysis_error (fst item)) select = false ->
+      query_exists_target_pruning input demanded ->
+      query_exists_target_pruning (QExpr_Project select input) demanded
+  | ETargetPruning_Offset : forall offset input demanded,
+      query_exists_target_pruning input demanded ->
+      query_exists_target_pruning (QExpr_Offset offset input) (QExpr_Offset offset demanded)
+  | ETargetPruning_Fetch : forall count input demanded,
+      query_exists_target_pruning input demanded ->
+      query_exists_target_pruning (QExpr_Fetch count input) (QExpr_Fetch count demanded).
+
+Lemma target_pruning_no_analysis_error : forall source demanded,
+  query_exists_target_pruning source demanded ->
+  query_expr_contains_analysis_error demanded = false ->
+  query_expr_contains_analysis_error source = false.
+Proof.
+intros source demanded H; induction H; simpl; intro Hsafe; try assumption;
+  try (now apply IHquery_exists_target_pruning).
+now rewrite H, (IHquery_exists_target_pruning Hsafe).
+Qed.
+
+Definition eval_query_exists_stream_outcome env source demanded outcome : Prop :=
+  query_exists_target_pruning source demanded /\
+  exists trace, eval_query_stream_trace env demanded trace /\
+    outcome = query_exists_trace_outcome trace.
+
+Lemma exists_stream_no_analysis_error : forall env source demanded outcome,
+  eval_query_exists_stream_outcome env source demanded outcome ->
+  query_expr_contains_analysis_error source = false.
+Proof.
+intros env source demanded outcome [Hpruning [trace [Htrace _]]].
+eapply target_pruning_no_analysis_error; [exact Hpruning|].
+exact (query_stream_trace_no_analysis_error Htrace).
+Qed.
+
 (** Consume the source's proved layout when lifting a scalar rewrite. The
     source is a query, not a bare trace variable or an unchecked Input promise. *)
 Lemma query_stream_filter_transport : forall env input left right,
