@@ -44,6 +44,28 @@ Definition query_project_trace_step env select row outcome :=
 Definition eval_filter_trace env predicate := sql_trace_rows (query_filter_trace_step env predicate).
 Definition eval_project_trace env select := sql_trace_rows (query_project_trace_step env select).
 
+(** Observers of an actual demanded row stream. A scalar subquery must pull a
+    second row to distinguish one result from a cardinality violation, but
+    must not pull a third. EXISTS stops at the first produced row. Its stream
+    must already reflect target pruning and blocking operators; this observer
+    is NOT a translation of logical EXISTS(Project(...)) into full row demand. *)
+Definition query_exists_trace_outcome (source : sql_execution_trace (Tuple.tuple T)) :=
+  query_exists_rows_outcome T (sql_trace_finish (sql_trace_take 1 source)).
+
+Definition scalar_subquery_trace_outcome (null_value : Tuple.value T) (outputs : list (Tuple.attribute T))
+    (source : sql_execution_trace (Tuple.tuple T)) :=
+  scalar_subquery_value_outcome T null_value outputs (sql_trace_finish (sql_trace_take 2 source)).
+
+Lemma exists_trace_completed_rows : forall rows,
+  query_exists_trace_outcome (sql_trace_of_outcome (SqlSuccess rows)) =
+  query_exists_rows_outcome T (SqlSuccess rows).
+Proof. intros [|row rest]; reflexivity. Qed.
+
+Lemma scalar_subquery_trace_completed_rows : forall null_value outputs rows,
+  scalar_subquery_trace_outcome null_value outputs (sql_trace_of_outcome (SqlSuccess rows)) =
+  scalar_subquery_value_outcome T null_value outputs (SqlSuccess rows).
+Proof. intros null_value outputs [|first [|second rest]]; reflexivity. Qed.
+
 (** Filter preserves any actual row invariant; Project constructs its labels.
     These statements cover prefixes followed by errors, not just successful
     complete outcomes. They do not assume arbitrary Input metadata is valid. *)
@@ -208,6 +230,17 @@ Proof.
 intros env query trace H; induction H; simpl; try reflexivity; try assumption;
   now rewrite H, IHeval_query_stream_trace.
 Qed.
+
+(** A scalar subquery needs one output column and a real NULL value, as at
+    the existing native scalar boundary. Source evidence retains errors before
+    the second row. This does not certify arbitrary child schedules or elide
+    target expressions, and does not replace the public scalar evaluator. *)
+Definition eval_scalar_subquery_stream_outcome env null_value input outcome : Prop :=
+  value_is_null null_value = true /\
+  exists column trace,
+    query_expr_outputs input = column :: nil /\
+    eval_query_stream_trace env input trace /\
+    outcome = scalar_subquery_trace_outcome null_value (column :: nil) trace.
 
 (** Consume the source's proved layout when lifting a scalar rewrite. The
     source is a query, not a bare trace variable or an unchecked Input promise. *)
