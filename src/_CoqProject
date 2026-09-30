@@ -28,6 +28,7 @@ data/flat/WellFormed.v
 data/flat/EnvInv.v
 data/flat/FlatData.v
 data/sql/SqlOutcome.v
+data/sql/SqlExecutionTrace.v
 data/sql/SqlErrorSemantics.v
 data/sql/SqlOrder.v
 data/sql/SqlBagAbstraction.v

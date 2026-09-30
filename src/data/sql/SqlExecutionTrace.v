@@ -1,0 +1,113 @@
+From Stdlib Require Import List Arith.
+Require Import SqlOutcome.
+
+Set Implicit Arguments.
+
+(** A finite, already-analyzed execution produces a row prefix before ending
+    or raising a runtime error. Complete outcomes alone lose this prefix and
+    cannot describe demand from LIMIT or EXISTS. This is a compositional carrier,
+    not a new evaluator or a claim about which physical schedules SQL permits.
+    It does not model planning errors, divergence, or observable side effects. *)
+Inductive sql_execution_trace (A : Type) : Type :=
+  | SqlTraceEnd : sql_execution_trace A
+  | SqlTraceRow : A -> sql_execution_trace A -> sql_execution_trace A
+  | SqlTraceError : sql_runtime_error -> sql_execution_trace A.
+
+Arguments SqlTraceEnd {A}.
+Arguments SqlTraceRow {A} _ _.
+Arguments SqlTraceError {A} _.
+
+Fixpoint sql_trace_append {A} (first second : sql_execution_trace A) :=
+  match first with
+  | SqlTraceEnd => second
+  | SqlTraceRow row rest => SqlTraceRow row (sql_trace_append rest second)
+  | SqlTraceError error => SqlTraceError error
+  end.
+
+(** Streaming dependent composition. A failed callback stops before later
+    source rows or their error. A successful empty callback continues pulling.
+    The callback is a pure semantic interpretation, not an executed SQL UDF. *)
+Fixpoint sql_trace_bind {A B} (source : sql_execution_trace A)
+    (next : A -> sql_execution_trace B) : sql_execution_trace B :=
+  match source with
+  | SqlTraceEnd => SqlTraceEnd
+  | SqlTraceRow row rest => sql_trace_append (next row) (sql_trace_bind rest next)
+  | SqlTraceError error => SqlTraceError error
+  end.
+
+Fixpoint sql_trace_take {A} (count : nat) (source : sql_execution_trace A) :=
+  match count with
+  | O => SqlTraceEnd
+  | S remaining =>
+      match source with
+      | SqlTraceEnd => SqlTraceEnd
+      | SqlTraceRow row rest => SqlTraceRow row (sql_trace_take remaining rest)
+      | SqlTraceError error => SqlTraceError error
+      end
+  end.
+
+(** Observe completion, as opposed to a prefix. A reached error is never
+    converted into a successful partial result. Blocking operators must demand
+    completion before yielding; they cannot be interpreted as streaming bind. *)
+Fixpoint sql_trace_finish {A} (source : sql_execution_trace A) : sql_outcome (list A) :=
+  match source with
+  | SqlTraceEnd => SqlSuccess nil
+  | SqlTraceError error => SqlError error
+  | SqlTraceRow row rest =>
+      match sql_trace_finish rest with
+      | SqlSuccess rows => SqlSuccess (row :: rows)
+      | SqlError error => SqlError error
+      end
+  end.
+
+(** Lift an already completed/blocking computation. Errors have no prefix:
+    finish forgets it, so this must not stand in for a streaming child's trace. *)
+Definition sql_trace_of_outcome {A} (outcome : sql_outcome (list A)) :=
+  match outcome with
+  | SqlSuccess rows => fold_right SqlTraceRow SqlTraceEnd rows
+  | SqlError error => SqlTraceError error
+  end.
+
+Lemma sql_trace_finish_of_outcome : forall A (outcome : sql_outcome (list A)),
+  sql_trace_finish (sql_trace_of_outcome outcome) = outcome.
+Proof.
+intros A [rows|error]; [|reflexivity].
+induction rows; simpl in *; [reflexivity|].
+now rewrite IHrows.
+Qed.
+
+Lemma sql_trace_append_assoc : forall A (first second third : sql_execution_trace A),
+  sql_trace_append (sql_trace_append first second) third =
+  sql_trace_append first (sql_trace_append second third).
+Proof. intros A first; induction first; intros; simpl; congruence. Qed.
+
+Lemma sql_trace_bind_append : forall A B (first second : sql_execution_trace A)
+    (next : A -> sql_execution_trace B),
+  sql_trace_bind (sql_trace_append first second) next =
+  sql_trace_append (sql_trace_bind first next) (sql_trace_bind second next).
+Proof.
+intros A B first; induction first; intros; simpl; try reflexivity.
+now rewrite IHfirst, sql_trace_append_assoc.
+Qed.
+
+Lemma sql_trace_bind_assoc : forall A B C (source : sql_execution_trace A)
+    (first : A -> sql_execution_trace B) (second : B -> sql_execution_trace C),
+  sql_trace_bind (sql_trace_bind source first) second =
+  sql_trace_bind source (fun row => sql_trace_bind (first row) second).
+Proof.
+intros A B C source; induction source; intros; simpl; try reflexivity.
+now rewrite sql_trace_bind_append, IHsource.
+Qed.
+
+Lemma sql_trace_bind_identity : forall A (source : sql_execution_trace A),
+  sql_trace_bind source (fun row => SqlTraceRow row SqlTraceEnd) = source.
+Proof. intros A source; induction source; simpl; congruence. Qed.
+
+Lemma sql_trace_take_compose : forall A outer inner (source : sql_execution_trace A),
+  sql_trace_take outer (sql_trace_take inner source) =
+  sql_trace_take (Nat.min outer inner) source.
+Proof.
+intros A outer; induction outer; intros inner source; [reflexivity|].
+destruct inner; [reflexivity|].
+destruct source; simpl; try reflexivity; now rewrite IHouter.
+Qed.
