@@ -1123,6 +1123,22 @@ Definition interp_int64_div l :=
   | _ => Value_int64 None
   end.
 
+(** PostgreSQL uses truncating remainder; MIN % -1 is zero, not overflow. *)
+Definition interp_int32_rem := interp_int32_binary (fun lhs rhs =>
+  if Z.eqb (int32_value rhs) 0 then None
+  else int32_checked (Z.rem (int32_value lhs) (int32_value rhs))).
+
+Definition interp_int64_rem l :=
+  match l with
+  | lhs :: rhs :: nil =>
+      match integral_value_as_z lhs, integral_value_as_z rhs with
+      | Some lhs, Some rhs =>
+          if Z.eqb rhs 0 then Value_int64 None else value_int64_checked (Z.rem lhs rhs)
+      | _, _ => Value_int64 None
+      end
+  | _ => Value_int64 None
+  end.
+
 Definition interp_bool_and l :=
   match l with
   | v1 :: v2 :: nil =>
@@ -1433,6 +1449,8 @@ Definition interp_scalar_operator f :=
           | _ => Value_double None end
     | ScalarDivide ScalarInt32 => interp_int32_binary int32_div
     | ScalarDivide ScalarInt64 => interp_int64_div
+    | ScalarRemainderInt32 => interp_int32_rem
+    | ScalarRemainderInt64 => interp_int64_rem
     | ScalarMultiply ScalarNumeric =>
       fun l =>
         match l with
@@ -1853,6 +1871,16 @@ Definition int64_div_runtime_error (values : list value)
   | _ => None
   end.
 
+Definition integer_rem_runtime_error (values : list value) : option sql_runtime_error :=
+  match values with
+  | lhs :: rhs :: nil =>
+      match integral_value_as_z lhs, integral_value_as_z rhs with
+      | Some _, Some rhs => if Z.eqb rhs 0 then division_by_zero else None
+      | _, _ => None
+      end
+  | _ => None
+  end.
+
 Definition int32_opp_runtime_error (values : list value)
     : option sql_runtime_error :=
   match values with
@@ -2103,6 +2131,7 @@ Definition scalar_operator_local_runtime_error
   | ScalarSubtract ScalarInt64 => int64_binary_runtime_error Z.sub values
   | ScalarMultiply ScalarInt64 => int64_binary_runtime_error Z.mul values
   | ScalarDivide ScalarInt64 => int64_div_runtime_error values
+  | ScalarRemainderInt32 | ScalarRemainderInt64 => integer_rem_runtime_error values
   | ScalarNegate ScalarInt64 => int64_opp_runtime_error values
   | ScalarAdd ScalarFloat => float32_add_runtime_error float32_add values
   | ScalarSubtract ScalarFloat => float32_add_runtime_error float32_sub values

@@ -179,6 +179,8 @@ Inductive scalar_operator : Type :=
   | ScalarSubtract : scalar_numeric_kind -> scalar_operator
   | ScalarMultiply : scalar_numeric_kind -> scalar_operator
   | ScalarDivide : scalar_numeric_kind -> scalar_operator
+  | ScalarRemainderInt32
+  | ScalarRemainderInt64
   | ScalarNegate : scalar_numeric_kind -> scalar_operator
   | ScalarNumericDivideResultScale
   | ScalarNumericDivideTypmod
