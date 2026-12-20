@@ -172,6 +172,7 @@ Inductive scalar_operator : Type :=
   | ScalarPredicateValue : predicate -> scalar_operator
   | ScalarBoolean : scalar_boolean_operator -> scalar_operator
   | ScalarCase
+  | ScalarFirstNonNull
   | ScalarStringCase : scalar_string_case -> scalar_operator
   | ScalarExtractDate : scalar_date_part -> scalar_operator
   | ScalarCast : scalar_cast -> scalar_operator
@@ -228,6 +229,8 @@ Inductive aggregate_function : Type :=
   | AggregateSumFloat
   | AggregateSumDouble
   | AggregateSumNumeric
+  | AggregateBoolAnd
+  | AggregateBoolOr
   | AggregateBitAndInt32
   | AggregateBitOrInt32
   | AggregateBitAndInt64

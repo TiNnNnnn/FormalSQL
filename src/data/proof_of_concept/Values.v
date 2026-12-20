@@ -1159,6 +1159,15 @@ Definition interp_bool_not l :=
   | _ => Value_bool None
   end.
 
+(** A strict call over already evaluated values. It does not implement lazy
+    execution of optional arguments that can fail or issue a query. *)
+Fixpoint first_non_null (values : list value) :=
+  match values with
+  | nil => Value_Z None
+  | last :: nil => last
+  | head :: rest => if is_null_value head then first_non_null rest else head
+  end.
+
 Fixpoint interp_case_values l :=
   match l with
   | condition :: then_value :: rest =>
@@ -1395,6 +1404,7 @@ Definition interp_scalar_operator f :=
     | ScalarBoolean ScalarOr => interp_bool_or
     | ScalarBoolean ScalarNot => interp_bool_not
     | ScalarCase => interp_case_values
+    | ScalarFirstNonNull => first_non_null
     | ScalarStringCase ScalarUpper => interp_upper_string
     | ScalarStringCase ScalarLower => interp_lower_string
     | ScalarExtractDate ScalarYear => interp_extract_year_date
@@ -1696,6 +1706,15 @@ Definition aggregate_input_values
   | ValueCore.AggregateDistinct => distinct_values values
   end.
 
+(** PostgreSQL bool_and / bool_or skip NULLs and return NULL without a witness. *)
+Definition interp_bool_aggregate (combine : bool -> bool -> bool) (values : list value) :=
+  Value_bool (fold_left (fun state v =>
+    match v with
+    | Value_bool (Some b) =>
+        Some (match state with Some prior => combine prior b | None => b end)
+    | _ => state
+    end) values None).
+
 Definition interp_aggregate_function
     (function : aggregate_function) (values : list value) :=
   match function with
@@ -1706,6 +1725,8 @@ Definition interp_aggregate_function
   | AggregateSumFloat => interp_sum_float values
   | AggregateSumDouble => interp_sum_double values
   | AggregateSumNumeric => interp_sum_numeric values
+  | AggregateBoolAnd => interp_bool_aggregate andb values
+  | AggregateBoolOr => interp_bool_aggregate orb values
   | AggregateBitAndInt32 => interp_bit_and_int32 values
   | AggregateBitOrInt32 => interp_bit_or_int32 values
   | AggregateBitAndInt64 => interp_bit_and_int64 values
@@ -2245,6 +2266,7 @@ Definition scalar_operator_local_runtime_error
   | ScalarBoolean ScalarOr
   | ScalarBoolean ScalarNot
   | ScalarCase
+  | ScalarFirstNonNull
   | ScalarStringCase ScalarUpper
   | ScalarStringCase ScalarLower
   | ScalarExtractDate ScalarYear
@@ -2571,6 +2593,7 @@ Definition aggregate_local_runtime_error_function
   | AggregateSumFloat => sum_float_runtime_error values
   | AggregateSumDouble => sum_double_runtime_error values
   | AggregateSumNumeric => sum_numeric_runtime_error values
+  | AggregateBoolAnd | AggregateBoolOr => None
   | AggregateAverageInt32Numeric => avg_int32_numeric_runtime_error values
   | AggregateNumericDisplayScale aggregate =>
       numeric_aggregate_display_scale_runtime_error aggregate values
